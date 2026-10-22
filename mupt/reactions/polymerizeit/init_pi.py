@@ -44,12 +44,14 @@ def generate_config_file(inputs, system):
     if inputs['reaction_engine']['inputs']['protocol'] != 'default':
         print("Other protocols currently not supported through this interface. Using default protocol.")
 
-    # PolymerizeIt! names the directory <polymer>_<author>_<date>; mupt supplies no author, so its
-    # default applies. The path it returns is authoritative -- it deduplicates against existing
-    # directories, so the name cannot be reliably reconstructed here.
+    # PolymerizeIt! names the directory <polymer>_<author>_<date>, a shape mupt cannot override, so the
+    # project is renamed below. Passing the system name as part of <polymer> still keeps that interim
+    # name -- and the `polymer_name` recorded in the generated config -- specific to the system being
+    # built, rather than identical for every entry in system_parameters. The path the call returns is
+    # authoritative: it deduplicates against existing directories, so the name cannot be reconstructed.
     metadata = {
-        'polymer_name': inputs['dirname'],
-        'author_name': 'unknown',
+        'polymer_name': f"{inputs['dirname']}_{system['name']}",
+        'author_name': inputs.get('author', 'unknown'),
         'date': datetime.today().strftime('%Y-%m-%d'),
     }
     project_path = Path(create_project_directory(
@@ -66,8 +68,14 @@ def generate_config_file(inputs, system):
         print(f"Directory {directory} already exists. Renaming it to {archived}.")
 
     project_path.rename(directory)
+    # PolymerizeIt! has already announced this directory by its own name, and that path no longer
+    # resolves once it is renamed. Restate both ends of the move, naming the old directory without a
+    # path so the only location worth following is the one that still exists.
+    print(f"PolymerizeIt! created '{project_path.name}'; MuPT renamed it to {directory.resolve()}")
 
-    inputs['directory'] = str(directory)
+    # recorded on the system rather than on inputs, so each entry in system_parameters carries the
+    # directory built for it instead of every one of them overwriting a single shared key
+    system['directory'] = str(directory)
     return
 
 def fill_config(inputs, system):
@@ -131,13 +139,13 @@ def fill_config(inputs, system):
         else:
             if 'box_size' in system:
                 if 'density' in system:
-                    print(f"No total atoms or total monomers provided in system parameters. Determining total from box size and density.")
+                    print("No total atoms or total monomers provided in system parameters. Determining total from box size and density.")
                     # TODO
                 else:
-                    print(f"No total atoms or total monomers provided in system parameters. Determining total from box size and 1 g/cc density.")
+                    print("No total atoms or total monomers provided in system parameters. Determining total from box size and 1 g/cc density.")
                     # TODO
             else:
-                print(f"No total atoms or total monomers provided in system parameters. Default total number of monomers is used {100*len(monomer_data.keys)}.")
+                print(f"No total atoms or total monomers provided in system parameters. Default total number of monomers is used {100*len(monomer_data)}.")
                 # TODO
     else:
         # calculate the number of atoms and mass of each monomer
@@ -150,18 +158,18 @@ def fill_config(inputs, system):
                     monomer_data[monomer]['mass'] = Descriptors.MolWt(molecule['mol'])
         print("No monomer ratios provided in system parameters. Assuming equal ratios of each monomer.")
         if 'total_monomers' in system:
-            print(f"Calculating number of each monomer from {system['total_atoms']} and equal monomer ratios.")
+            print(f"Calculating number of each monomer from {system['total_monomers']} and equal monomer ratios.")
             # TODO
         elif 'total_atoms' in system:
-            print(f"Calculating number of each monomer from {system['total_monomers']} and equal monomer ratios.")
+            print(f"Calculating number of each monomer from {system['total_atoms']} and equal monomer ratios.")
             # TODO
         else:
             if 'box_size' in system:
                 if 'density' in system:
-                    print(f"No total atoms or total monomers provided in system parameters. Determining total from box size and density.")
+                    print("No total atoms or total monomers provided in system parameters. Determining total from box size and density.")
                     # TODO
                 else:
-                    print(f"No total atoms or total monomers provided in system parameters. Determining total from box size and 1 g/cc density.")
+                    print("No total atoms or total monomers provided in system parameters. Determining total from box size and 1 g/cc density.")
                     # TODO
             else:
                 print("No total atoms or total monomers provided in system parameters. Default of 100 of each is used.")
@@ -194,6 +202,42 @@ def fill_config(inputs, system):
     print(f"Box dimensions: {data['init_system']['box_dimensions']}")
         
         
+
+    # forward the engine's own inputs into the slots PolymerizeIt! generated for them
+    engine_inputs = inputs['reaction_engine']['inputs']
+
+    # PolymerizeIt! exposes every top-level config entry to the protocol flowchart, so engine-common
+    # variables like the iteration count are forwarded there rather than into a fixed section.
+    if 'num_iterations' in engine_inputs:
+        data['num_iterations'] = engine_inputs['num_iterations']
+        print(f"Number of iterations: {data['num_iterations']}")
+    else:
+        print("No iteration count provided in reaction engine inputs. Using protocol default.")
+
+    if 'simulation_engine' in engine_inputs:
+        data['md_engine'] = engine_inputs['simulation_engine']
+        print(f"Simulation engine: {data['md_engine']}")
+    else:
+        print("No simulation engine provided in reaction engine inputs. Using default simulation engine.")
+
+    # `ff_tool` names the section PolymerizeIt! parameterizes with, `force_field` fills that section's
+    # forcefield entry and the per-molecule template variables that feed the same tool.
+    if 'ff_tool' in engine_inputs and 'force_field' in engine_inputs:
+        ff_tool, force_field = engine_inputs['ff_tool'], engine_inputs['force_field']
+        if ff_tool not in data:
+            raise KeyError(f"Generated config has no '{ff_tool}' section to parameterize with; "
+                           f"PolymerizeIt! emitted {sorted(data)}")
+        data[ff_tool]['forcefield'] = force_field
+
+        for molecule in data['molecules'].values():
+            file_variables = (molecule.get('external_software_files', {})
+                                      .get('tleap_template', {})
+                                      .get('file_variables'))
+            if file_variables is not None and 'forcefield' in file_variables:
+                file_variables['forcefield'] = force_field
+        print(f"Force field: {force_field} (via {ff_tool})")
+    else:
+        print("No force field provided in reaction engine inputs. Using default force field.")
 
     # update distance cutoff, if provided
     if 'distance_cutoff' in inputs['reaction_engine']['inputs']:
@@ -247,3 +291,51 @@ def rename_no_overwrite(src: str | Path, dst: str | Path) -> Path:
 
     src.rename(candidate)
     return candidate
+
+# Keys the PolymerizeIt! workflow cannot run without. `monomer_ratios` + `total_atoms` are the only
+# combination fill_config computes molecule counts from; the other routes are unimplemented and would
+# fail deep inside it on a key the user never wrote.
+REQUIRED_ENGINE_INPUTS = ('ff_tool', 'force_field')
+REQUIRED_SYSTEM_KEYS = ('name', 'monomer_ratios', 'total_atoms')
+
+
+def validate_config(inputs):
+    '''Check that a reactions config carries everything the PolymerizeIt! workflow reads.
+
+    Reports every problem at once rather than the first, and is called before any chemistry runs so a
+    malformed config fails immediately instead of part-way through a reaction.
+
+    Parameters
+    ----------
+    inputs : dict
+        The reactions config.
+
+    Raises
+    ------
+    ValueError
+        If any required key is missing or malformed, listing all of them.
+    '''
+    problems = []
+
+    engine_inputs = inputs.get('reaction_engine', {}).get('inputs')
+    if not isinstance(engine_inputs, dict):
+        problems.append("'reaction_engine' must carry an 'inputs' mapping")
+    else:
+        for key in REQUIRED_ENGINE_INPUTS:
+            if key not in engine_inputs:
+                problems.append(f"reaction_engine.inputs is missing '{key}'")
+
+    systems = inputs.get('system_parameters')
+    if not isinstance(systems, list) or not systems:
+        problems.append("'system_parameters' must be a non-empty list of systems to build")
+    else:
+        for i, system in enumerate(systems):
+            if not isinstance(system, dict):
+                problems.append(f'system_parameters[{i}] must be a mapping')
+                continue
+            for key in REQUIRED_SYSTEM_KEYS:
+                if key not in system:
+                    problems.append(f"system_parameters[{i}] is missing '{key}'")
+
+    if problems:
+        raise ValueError('Config cannot drive PolymerizeIt!:\n  - ' + '\n  - '.join(problems))

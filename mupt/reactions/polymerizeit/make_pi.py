@@ -2,23 +2,19 @@ from mupt.reactions.polymerizeit import react_pi
 from mupt.reactions.polymerizeit import init_pi
 
 import yaml
-import argparse
 import copy
 
-def make_pi(inputs_file=None):
+def make_pi(inputs):
 
-    if inputs_file is None:
-        parser = argparse.ArgumentParser(description='Generate input files for PolymerizeIt!')
-        parser.add_argument('-i', '--inputs', type=str, help='Path to the input YAML file')
-        args = parser.parse_args()
-        inputs_file = args.inputs
-    
-    if inputs_file is None:
-        print("No input file provided. Please provide a YAML file with the necessary inputs using the -i or --inputs flag.")
-        return
+    # `inputs` is the reactions config as a dict, or a path to the YAML file holding it. A caller that
+    # already has the dict (e.g. mupt.reactions.react, which must read the file to pick the engine)
+    # hands it straight over, so the file is never read twice.
+    if not isinstance(inputs, dict):
+        with open(inputs, 'r') as f:
+            inputs = yaml.safe_load(f)
 
-    with open(inputs_file, 'r') as f:
-        inputs = yaml.safe_load(f)
+    # checked up front so a config missing something init_pi needs fails now, not after the chemistry
+    init_pi.validate_config(inputs)
 
     inputs['molecules'] = copy.deepcopy(inputs['monomers'])
     inputs['repeat_units'] = []

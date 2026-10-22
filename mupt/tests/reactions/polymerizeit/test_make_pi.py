@@ -30,7 +30,7 @@ MINIMAL_INPUTS_YAML = textwrap.dedent('''\
         prod_idx: [0]
     reaction_engine:
       name: polymerizeit
-      inputs: {num_iterations: 1, protocol: default}
+      inputs: {num_iterations: 1, protocol: default, ff_tool: ambertools, force_field: gaff}
     system_parameters:
       - name: sysA
         temperature: 300
@@ -61,7 +61,7 @@ def test_make_pi_orchestrates_reactions_then_systems(minimal_inputs_file):
         for name, mock in [('react', m_react), ('ident', m_ident), ('map', m_map),
                            ('gen', m_gen), ('fill', m_fill)]:
             manager.attach_mock(mock, name)
-        inputs = make_pi(inputs_file=str(minimal_inputs_file))
+        inputs = make_pi(str(minimal_inputs_file))
 
     # returns the mutated inputs dict
     assert isinstance(inputs, dict)
@@ -78,3 +78,22 @@ def test_make_pi_orchestrates_reactions_then_systems(minimal_inputs_file):
     # exact call sequence for 1 reaction + 1 system: all react_pi steps, then init_pi steps
     sequence = [recorded[0] for recorded in manager.mock_calls]
     assert sequence == ['react', 'ident', 'map', 'gen', 'fill']
+
+
+def test_make_pi_accepts_a_config_dict(minimal_inputs_file):
+    '''Given the config as a dict rather than a path, make_pi works on it directly, reading no file.'''
+    import yaml
+    preloaded = yaml.safe_load(minimal_inputs_file.read_text())
+
+    with (
+        patch.object(react_pi, 'react_molecules_to_product'),
+        patch.object(react_pi, 'identify_reactive_sites'),
+        patch.object(react_pi, 'map_product_atoms_to_reactants'),
+        patch.object(init_pi, 'generate_config_file'),
+        patch.object(init_pi, 'fill_config'),
+    ):
+        inputs = make_pi(preloaded)
+
+    # the very dict that was handed in is the one that got seeded and returned
+    assert inputs is preloaded
+    assert inputs['repeat_units'] == []
