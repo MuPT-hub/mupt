@@ -32,8 +32,8 @@ def scaffold_inputs():
     '''Minimal inputs for generate_config_file: monomers + repeat units + a default protocol.'''
     return {
         'dirname': 'test_poly',
-        'monomers': [{'name': 'MPD', 'smi': 'c1ccc(N)cc1N'}, {'name': 'TMC', 'smi': 'CCCl'}],
-        'repeat_units': [{'name': 'DIM', 'smi': 'CCN'}],
+        'monomers': [{'name': 'MPD', 'smiles': 'c1ccc(N)cc1N'}, {'name': 'TMC', 'smiles': 'CCCl'}],
+        'repeat_units': [{'name': 'DIM', 'smiles': 'CCN'}],
         'reaction_engine': {'inputs': {'protocol': 'default'}},
     }
 
@@ -192,7 +192,7 @@ def test_generate_config_file_archives_existing_directory(scaffold_inputs, fake_
 def test_generate_config_file_defaults_missing_dirname(fake_polymerizeit):
     '''Omitting dirname falls back to 'polymer' rather than raising.'''
     inputs = {
-        'monomers': [{'name': 'MPD', 'smi': 'c1ccc(N)cc1N'}],
+        'monomers': [{'name': 'MPD', 'smiles': 'c1ccc(N)cc1N'}],
         'repeat_units': [],
         'reaction_engine': {'inputs': {'protocol': 'default'}},
     }
@@ -234,7 +234,7 @@ def test_generate_config_file_falls_back_on_unsupported_protocol(scaffold_inputs
 def _molecule(name, smiles):
     '''Build a molecule entry the way react_pi does, so fill_config sees real prim/mol objects.'''
     prim = primitive_from_smiles(smiles, ensure_explicit_Hs=True, embed_positions=True)
-    return {'name': name, 'smi': smiles, 'prim': prim, 'mol': primitive_to_rdkit(prim)}
+    return {'name': name, 'smiles': smiles, 'prim': prim, 'mol': primitive_to_rdkit(prim)}
 
 
 @pytest.fixture(scope='module')

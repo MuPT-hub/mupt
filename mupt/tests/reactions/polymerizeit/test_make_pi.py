@@ -18,8 +18,8 @@ from mupt.reactions.polymerizeit.make_pi import make_pi
 MINIMAL_INPUTS_YAML = textwrap.dedent('''\
     dirname: test_poly
     monomers:
-      - {name: A, smi: 'CCO'}
-      - {name: B, smi: 'CCN'}
+      - {name: A, smiles: 'CCO'}
+      - {name: B, smiles: 'CCN'}
     reactions:
       rxn1:
         reactants: [A, B]

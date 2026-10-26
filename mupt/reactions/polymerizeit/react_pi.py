@@ -15,14 +15,14 @@ def react_molecules_to_product(inputs, reaction, ex_h_template=False):
         # verify that reactant molecules have SMILES strings defined
         for j, molecule in enumerate(inputs['molecules']):
             if molecule['name'] == reactant:
-                if 'smi' not in molecule:
-                    print(f"Error: Reactant {reactant} does not have a SMILES string defined. Please add a 'smi' entry for this reactant in the input file.")
+                if 'smiles' not in molecule:
+                    print(f"Error: Reactant {reactant} does not have a SMILES string defined. Please add a 'smiles' entry for this reactant in the input file.")
                     return
                 # generate the primitive and RDKit molecule for the reactant if not already done
                 if 'prim' in molecule:
                     print(f"Primitive already exists for reactant {reactant}. Skipping primitive generation.")
                 else:
-                    primitive = primitive_from_smiles(molecule['smi'], ensure_explicit_Hs=True, embed_positions=True)
+                    primitive = primitive_from_smiles(molecule['smiles'], ensure_explicit_Hs=True, embed_positions=True)
                     inputs['molecules'][j]['prim'] = primitive
                 if 'mol' in molecule:
                     print(f"RDKit molecule already exists for reactant {reactant}. Skipping RDKit molecule generation.")
@@ -40,7 +40,7 @@ def react_molecules_to_product(inputs, reaction, ex_h_template=False):
                 if 'prim' in monomer:
                     print(f"Primitive already exists for reactant {reactant}. Skipping primitive generation.")
                 else:
-                    primitive = primitive_from_smiles(monomer['smi'], ensure_explicit_Hs=True, embed_positions=True)
+                    primitive = primitive_from_smiles(monomer['smiles'], ensure_explicit_Hs=True, embed_positions=True)
                     inputs['monomers'][j]['prim'] = primitive
                 if 'mol' in monomer:
                     print(f"RDKit molecule already exists for reactant {reactant}. Skipping RDKit molecule generation.")
@@ -77,15 +77,15 @@ def react_molecules_to_product(inputs, reaction, ex_h_template=False):
         prod_smi = Chem.MolToSmiles(products[0][i])
         prod_prim = primitive_from_smiles(prod_smi, ensure_explicit_Hs=True, embed_positions=True)
         prod_mol = primitive_to_rdkit(prod_prim)
-        inputs['molecules'][mol_index]['smi'] = prod_smi
+        inputs['molecules'][mol_index]['smiles'] = prod_smi
         inputs['molecules'][mol_index]['prim'] = prod_prim
         inputs['molecules'][mol_index]['mol'] = prod_mol
 
         # add to repeat_units if its the first product
         if i == 0:
-            inputs['repeat_units'].append({'name': product, 'smi': prod_smi, 'prim': prod_prim, 'mol': prod_mol})
+            inputs['repeat_units'].append({'name': product, 'smiles': prod_smi, 'prim': prod_prim, 'mol': prod_mol})
         else:
-            inputs['byproducts'].append({'name': product, 'smi': prod_smi, 'prim': prod_prim, 'mol': prod_mol})
+            inputs['byproducts'].append({'name': product, 'smiles': prod_smi, 'prim': prod_prim, 'mol': prod_mol})
     return
 
 def identify_reactive_sites(inputs, reaction): #mon_A, mon_B, dim, react_template_A, react_idx_A, react_template_B, react_idx_B, prod_template, prod_idx_A, prod_idx_B, mon_names=['Monomer A', 'Monomer B']):

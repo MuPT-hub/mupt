@@ -23,8 +23,8 @@ from mupt.reactions.polymerizeit import react_pi
 POLYAMIDE_INPUTS_YAML = textwrap.dedent('''\
     dirname: test_poly
     monomers:
-      - {name: MPD, smi: 'c1ccc(N)cc1N'}
-      - {name: TMC, smi: 'c1c(C(=O)Cl)cc(C(=O)Cl)cc1C(=O)Cl'}
+      - {name: MPD, smiles: 'c1ccc(N)cc1N'}
+      - {name: TMC, smiles: 'c1c(C(=O)Cl)cc(C(=O)Cl)cc1C(=O)Cl'}
     reactions:
       polyamide:
         reactants: [MPD, TMC]
@@ -88,10 +88,10 @@ def test_react_molecules_to_product_forms_dimer_and_byproduct(reacted_inputs):
 
     # structural: an amide bond (C(=O)N) formed in the dimer; HCl was split out
     assert dim['mol'].HasSubstructMatch(Chem.MolFromSmarts('C(=O)N'))
-    assert hcl['smi'] == 'Cl'
+    assert hcl['smiles'] == 'Cl'
 
     # exact ground truth: canonical SMILES of the dimer (flag for review if RDKit canonicalization shifts)
-    assert dim['smi'] == DIM_SMILES
+    assert dim['smiles'] == DIM_SMILES
 
     # react_pi's real side effects: each product carries a mupt Primitive and an RDKit mol
     assert dim['prim'] is not None and dim['mol'] is not None
@@ -149,7 +149,7 @@ def test_map_product_atoms_to_reactants(identified_inputs):
 
 def test_react_molecules_to_product_bails_when_reactant_lacks_smiles(seeded_inputs, capsys):
     '''A reactant with no SMILES string aborts the reaction instead of producing a partial result.'''
-    del seeded_inputs['molecules'][0]['smi']
+    del seeded_inputs['molecules'][0]['smiles']
 
     react_pi.react_molecules_to_product(seeded_inputs, REACTION)
 

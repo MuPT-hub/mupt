@@ -30,8 +30,8 @@ programmatically, or read from somewhere other than a YAML file:
 config = {
     'dirname': 'polyamide_mpd-tmc',
     'monomers': [
-        {'name': 'MPD', 'smi': 'c1ccc(N)cc1N'},
-        {'name': 'TMC', 'smi': 'c1c(C(=O)Cl)cc(C(=O)Cl)cc1C(=O)Cl'},
+        {'name': 'MPD', 'smiles': 'c1ccc(N)cc1N'},
+        {'name': 'TMC', 'smiles': 'c1c(C(=O)Cl)cc(C(=O)Cl)cc1C(=O)Cl'},
     ],
     # 'reactions', 'reaction_engine' and 'system_parameters' etc.
 }
@@ -62,7 +62,7 @@ what MuPT derived from it is added alongside:
 | `reactions.<name>.mapped_indices` | which reactant each product atom came from |
 | `system_parameters[i].directory` | the project directory built for that system |
 
-Each entry of `molecules`, `repeat_units` and `byproducts` carries a `name` and `smi` alongside a `prim`
+Each entry of `molecules`, `repeat_units` and `byproducts` carries a `name` and `smiles` alongside a `prim`
 — a MuPT `Primitive` built from that SMILES, with a topology graph and embedded 3D positions — and a
 `mol`, its RDKit equivalent. Of all this, only the SMILES and the indices reach the project directory;
 the primitives and RDKit molecules are working objects that last for the session only, so a notebook
@@ -93,9 +93,9 @@ dirname: polyamide_mpd-tmc      # names the project directory the engine builds
 
 monomers:                       # the species the reaction starts from
     - name: MPD
-      smi: 'c1ccc(N)cc1N'
+      smiles: 'c1ccc(N)cc1N'
     - name: TMC
-      smi: 'c1c(C(=O)Cl)cc(C(=O)Cl)cc1C(=O)Cl'
+      smiles: 'c1c(C(=O)Cl)cc(C(=O)Cl)cc1C(=O)Cl'
 
 reactions:                      # one entry per reaction, keyed by name
     polyamide:
@@ -172,7 +172,7 @@ Required of any reactions config:
 
 | Key | Must carry |
 |---|---|
-| `monomers` | a non-empty list, each entry with `name` and `smi` |
+| `monomers` | a non-empty list, each entry with `name` and `smiles` |
 | `reactions` | a non-empty mapping, each reaction with `reactants`, `react_template`, `react_idx`, `products`, `prod_template`, `prod_idx` |
 | `reaction_engine` | `name`, and an `inputs` mapping |
 

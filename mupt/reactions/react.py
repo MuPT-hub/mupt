@@ -68,7 +68,7 @@ def run_reactions(inputs):
 # each pattern reacts. The *molecule* atom indices are derived from these, not supplied.
 REQUIRED_REACTION_KEYS = ('reactants', 'react_template', 'react_idx',
                           'products', 'prod_template', 'prod_idx')
-REQUIRED_MONOMER_KEYS = ('name', 'smi')
+REQUIRED_MONOMER_KEYS = ('name', 'smiles')
 
 
 def validate_config(inputs):

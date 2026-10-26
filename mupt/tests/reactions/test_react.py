@@ -17,8 +17,8 @@ from mupt.reactions.react import run_reactions, validate_config
 MINIMAL_CONFIG_YAML = textwrap.dedent('''\
     dirname: test_poly
     monomers:
-      - {name: A, smi: 'CCO'}
-      - {name: B, smi: 'CCN'}
+      - {name: A, smiles: 'CCO'}
+      - {name: B, smiles: 'CCN'}
     reactions:
       rxn1:
         reactants: [A, B]
@@ -144,7 +144,7 @@ def test_validate_config_requires_every_reaction_template_key(key):
         validate_config(inputs)
 
 
-@pytest.mark.parametrize('key', ['name', 'smi'])
+@pytest.mark.parametrize('key', ['name', 'smiles'])
 def test_validate_config_requires_each_monomer_to_be_named_and_have_smiles(key):
     '''A monomer without a name or a SMILES string cannot be built into a primitive.'''
     inputs = _config()
@@ -157,7 +157,7 @@ def test_validate_config_requires_each_monomer_to_be_named_and_have_smiles(key):
 def test_validate_config_reports_every_problem_at_once():
     '''One run surfaces the whole list, so a broken config is not fixed one error per attempt.'''
     inputs = _config()
-    del inputs['monomers'][0]['smi']
+    del inputs['monomers'][0]['smiles']
     del inputs['reactions']['rxn1']['prod_idx']
     del inputs['reaction_engine']['inputs']
 
@@ -165,6 +165,6 @@ def test_validate_config_reports_every_problem_at_once():
         validate_config(inputs)
 
     message = str(excinfo.value)
-    assert "monomers[0] is missing 'smi'" in message
+    assert "monomers[0] is missing 'smiles'" in message
     assert "reactions.rxn1 is missing 'prod_idx'" in message
     assert "reaction_engine is missing an 'inputs' mapping" in message

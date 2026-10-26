@@ -53,8 +53,8 @@ pytestmark = [
 POLYAMIDE_INPUTS_YAML = textwrap.dedent('''\
     dirname: polyamide_mpd-tmc
     monomers:
-      - {name: MPD, smi: 'c1ccc(N)cc1N'}
-      - {name: TMC, smi: 'c1c(C(=O)Cl)cc(C(=O)Cl)cc1C(=O)Cl'}
+      - {name: MPD, smiles: 'c1ccc(N)cc1N'}
+      - {name: TMC, smiles: 'c1c(C(=O)Cl)cc(C(=O)Cl)cc1C(=O)Cl'}
     reactions:
       polyamide:
         reactants: [MPD, TMC]

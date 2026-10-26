@@ -21,7 +21,7 @@ def _smiles_sources(molecules):
     PolymerizeIt! records where each molecule came from as a {source, value} pair, since it also
     accepts file paths and repository lookups. mupt has already resolved everything to SMILES.
     '''
-    return [{'name': molecule['name'], 'source': 'smiles', 'value': molecule['smi']}
+    return [{'name': molecule['name'], 'source': 'smiles', 'value': molecule['smiles']}
             for molecule in molecules]
 
 
