@@ -15,6 +15,7 @@ import textwrap
 import yaml
 import pytest
 from rdkit import Chem
+from rdkit.Chem import rdChemReactions
 
 from mupt.reactions.polymerizeit import react_pi
 
@@ -78,7 +79,7 @@ def test_react_molecules_to_product_forms_dimer_and_byproduct(reacted_inputs):
     # products appended to the working molecule list, after the two monomers, in template order
     assert [m['name'] for m in inputs['molecules']] == ['MPD', 'TMC', 'DIM', 'HCL']
 
-    # first product -> repeat unit; any later product -> byproduct
+    # the dimer is the repeat unit and HCl the byproduct
     assert len(inputs['repeat_units']) == 1
     assert len(inputs['byproducts']) == 1
     dim = inputs['repeat_units'][0]
@@ -95,6 +96,42 @@ def test_react_molecules_to_product_forms_dimer_and_byproduct(reacted_inputs):
 
     # react_pi's real side effects: each product carries a mupt Primitive and an RDKit mol
     assert dim['prim'] is not None and dim['mol'] is not None
+
+
+def _polyamide_outcome(prod_template):
+    '''First RunReactants outcome of MPD + TMC for the given product templates.'''
+    rxn = rdChemReactions.ReactionFromSmarts('[N:1].[C:2](=[O:3])[Cl:4]>>' + '.'.join(prod_template))
+    mpd = Chem.MolFromSmiles('c1ccc(N)cc1N')
+    tmc = Chem.MolFromSmiles('c1c(C(=O)Cl)cc(C(=O)Cl)cc1C(=O)Cl')
+    return rxn.RunReactants((mpd, tmc))[0]
+
+
+@pytest.mark.parametrize('prod_template, expected', [
+    (['[N:1][C:2]=[O:3]', '[Cl:4]'], 0),
+    (['[Cl:4]', '[N:1][C:2]=[O:3]'], 1),
+])
+def test_repeat_unit_index_ignores_product_order(prod_template, expected):
+    '''The product carrying the reacting N and C is the repeat unit, wherever it sits in the outcome.'''
+    assert react_pi._repeat_unit_index(_polyamide_outcome(prod_template), {1, 2}) == expected
+
+
+def test_repeat_unit_index_rejects_reacting_atom_in_condensate():
+    '''If a "reacting" atom left with the condensate, no product carries them all: refuse to guess.'''
+    with pytest.raises(ValueError, match='No product carries all reacting atoms'):
+        react_pi._repeat_unit_index(_polyamide_outcome(['[N:1][C:2]=[O:3]', '[Cl:4]']), {1, 4})
+
+
+def test_react_molecules_to_product_with_byproduct_listed_first(seeded_inputs):
+    '''Listing HCl before the dimer in the templates still makes the dimer the repeat unit.'''
+    reaction = seeded_inputs['reactions'][REACTION]
+    reaction['products'] = ['HCL', 'DIM']
+    reaction['prod_template'] = ['[Cl:4]', '[N:1][C:2]=[O:3]']
+
+    react_pi.react_molecules_to_product(seeded_inputs, REACTION)
+
+    assert [ru['name'] for ru in seeded_inputs['repeat_units']] == ['DIM']
+    assert [bp['name'] for bp in seeded_inputs['byproducts']] == ['HCL']
+    assert seeded_inputs['repeat_units'][0]['smiles'] == DIM_SMILES
 
 
 def test_identify_reactive_sites_records_indices(identified_inputs):

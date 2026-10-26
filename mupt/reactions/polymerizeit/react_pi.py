@@ -7,6 +7,32 @@ from rdkit.Chem import rdChemReactions
 import networkx as nx
 import numpy as np
 
+def _repeat_unit_index(product_mols, reacting_map_numbers):
+    '''Pick which molecule of one reaction outcome is the repeat unit; every other one is a condensate.
+
+    The reacting atoms bond to each other, so they all land in the same product, and a condensate never
+    contains them. Decided from the molecules rather than from their position in `prod_template`, so
+    listing the products in a different order cannot turn the condensate into the repeat unit.
+
+    Parameters
+    ----------
+    product_mols : sequence of rdkit.Chem.Mol
+        The product molecules of a single RunReactants outcome, in `prod_template` order.
+    reacting_map_numbers : set of int
+        Template map numbers of the reacting atoms, one per reactant (e.g. {1, 2} for the N and the C).
+
+    Returns
+    -------
+    int
+        Index into `product_mols` of the repeat unit.
+    '''
+    for k, mol in enumerate(product_mols):
+        # RunReactants records on each product atom the map number it had in the reaction template
+        carried = {atom.GetIntProp('old_mapno') for atom in mol.GetAtoms() if atom.HasProp('old_mapno')}
+        if reacting_map_numbers <= carried:
+            return k
+    raise ValueError(f'No product carries all reacting atoms (map numbers {sorted(reacting_map_numbers)})')
+
 def react_molecules_to_product(inputs, reaction, ex_h_template=False):
 
     react_mols = []
@@ -62,6 +88,11 @@ def react_molecules_to_product(inputs, reaction, ex_h_template=False):
     products = rxn.RunReactants(tuple(react_mols))
 
     # note: currently assumes all products are identical and takes the first product only
+    # map number of each reactant's reacting atom: react_idx points into that reactant's template,
+    # e.g. the N of '[N:1]' and the C of '[C:2](=[O:3])[Cl:4]' give {1, 2}
+    reacting_map_numbers = {rxn.GetReactantTemplate(k).GetAtomWithIdx(idx).GetAtomMapNum()
+                            for k, idx in enumerate(reaction_info['react_idx'])}
+    repeat_unit_idx = _repeat_unit_index(products[0], reacting_map_numbers)
     for i, product in enumerate(reaction_info['products']):
         mol_index = -1
         for j, molecule in enumerate(inputs['molecules']):
@@ -81,8 +112,7 @@ def react_molecules_to_product(inputs, reaction, ex_h_template=False):
         inputs['molecules'][mol_index]['prim'] = prod_prim
         inputs['molecules'][mol_index]['mol'] = prod_mol
 
-        # add to repeat_units if its the first product
-        if i == 0:
+        if i == repeat_unit_idx:
             inputs['repeat_units'].append({'name': product, 'smiles': prod_smi, 'prim': prod_prim, 'mol': prod_mol})
         else:
             inputs['byproducts'].append({'name': product, 'smiles': prod_smi, 'prim': prod_prim, 'mol': prod_mol})
