@@ -9,6 +9,7 @@ on:
       - "dev"
       - "stable"
       - "prim-*"
+      - "connector-*"
   push:
     branches:
       - "main"
