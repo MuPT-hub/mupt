@@ -119,6 +119,30 @@ class TestAntialignment:
             conn_a.anchor.position,
         )
 
+    def test_one_sided_antialigment_out_of_place(
+        self, alignment: ConnectorAntialignmentStrategy
+    ) -> None:
+        """
+        Test that out-of-place antialignment returns a transformed
+        copy of a Connector without modifying the original
+        """
+        conn_a = randomly_placed_connector(0, 1)
+        conn_b = randomly_placed_connector(1, 0)
+
+        conn_b_initial = conn_b.copy()
+        conn_b_aligned = alignment.antialigned_one_sided(
+            align_connector=conn_b,
+            to_connector=conn_a,
+            match_bond_length=True,
+        )
+
+        assert conn_b_initial.coincides_with(conn_b)  # test original is unmodified
+        assert_allclose(
+            conn_b_aligned.linker.position,
+            conn_a.anchor.position,
+            atol=1e-8,
+        )
+
     def test_mutual_antialignment(
         self, alignment: ConnectorAntialignmentStrategy
     ) -> None:
