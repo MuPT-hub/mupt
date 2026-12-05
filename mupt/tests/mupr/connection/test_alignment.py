@@ -74,7 +74,7 @@ class TestAntialignment:
     ConnectorAntialignmentStrategy is expected to implement
     """
 
-    def test_one_sided_alignment_no_bond_match(
+    def test_antialignment_one_sided_no_bond_match(
         self, alignment: ConnectorAntialignmentStrategy
     ) -> None:
         """
@@ -100,7 +100,7 @@ class TestAntialignment:
 
         assert_allclose(similarity, 1.0)
 
-    def test_one_sided_antialignment_bond_match(
+    def test_antialignment_one_sided_bond_match(
         self, alignment: ConnectorAntialignmentStrategy
     ) -> None:
         """
@@ -120,7 +120,7 @@ class TestAntialignment:
             conn_a.anchor.position,
         )
 
-    def test_one_sided_antialigment_with_rollback(
+    def test_antialignment_one_sided_with_rollback(
         self,
         alignment: ConnectorAntialignmentStrategy,
     ) -> None:
@@ -184,7 +184,7 @@ class TestAntialignment:
         print(conn_b.bond_length)
         assert conn_b_initial.coincides_with(conn_b)  # test that original is unmodified
 
-    def test_one_sided_antialigment_out_of_place(
+    def test_antialignment_one_sided_out_of_place(
         self, alignment: ConnectorAntialignmentStrategy
     ) -> None:
         """
@@ -208,7 +208,7 @@ class TestAntialignment:
             atol=1e-8,
         )
 
-    def test_mutual_antialignment(
+    def test_antialignment_mutual(
         self, alignment: ConnectorAntialignmentStrategy
     ) -> None:
         """
@@ -222,7 +222,7 @@ class TestAntialignment:
 
         assert conn_a.is_antialigned(conn_b)
 
-    def test_mutual_antialignment_with_rollback(
+    def test_antialignment_mutual_with_rollback(
         self, alignment: ConnectorAntialignmentStrategy
     ) -> None:
         """Replaying the returned transforms reproduces direct mutual alignment."""
@@ -370,7 +370,7 @@ def test_dihedral_assignment(
         [ConnectorAntialignmentRigid(), ConnectorAntialignmentBallistic()],
     ),
 )
-def test_increment_dihedral(
+def test_dihedral_increment(
     dihedral_angle_increment_rad: float,
     antialign_strategy: ConnectorAntialignmentStrategy,
 ) -> None:
