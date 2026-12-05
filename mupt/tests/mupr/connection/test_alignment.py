@@ -5,6 +5,7 @@ from itertools import product as cartesian
 
 import numpy as np
 from numpy.testing import assert_allclose
+from scipy.spatial.transform import Rotation, RigidTransform
 
 from . import randomly_placed_connector
 from mupt.geometry.measure import compare_optional_positions, normalized
@@ -119,6 +120,70 @@ class TestAntialignment:
             conn_a.anchor.position,
         )
 
+    def test_one_sided_antialigment_with_rollback(
+        self,
+        alignment: ConnectorAntialignmentStrategy,
+    ) -> None:
+        """
+        Test that rolling back transforms during antialignment
+        leaves to_connector unaffected and instead returns a
+        rigid transformation which would induce antialignment
+        """
+        # align (b, t, n) with unit vectors in canonical Cartesian basis
+        conn_a = Connector(
+            anchor=AttachmentPoint(position=np.array([0.0, 0.0, 0.0])),
+            linker=AttachmentPoint(position=np.array([1.0, 0.0, 0.0])),
+        )
+        conn_a.set_tangent_from_coplanar_point(np.array([0.0, 1.0, 0.0]))
+
+        # relative to conn_a:
+        # * rotate pi/2 rad about z-axis
+        # * translate -2 units along the y-axis
+        conn_b = Connector(
+            anchor=AttachmentPoint(position=np.array([-2.0, 0.0, 0.0])),
+            linker=AttachmentPoint(position=np.array([-2.0, 1.0, 0.0])),
+        )
+        conn_b.set_tangent_from_coplanar_point(np.array([-3.0, 0.0, 0.0]))
+
+        # DEV: decided here, rather than being passed in as arg,
+        # to avoid mark.parametrize duplication relative to the classwide `alignment`
+        if isinstance(alignment, ConnectorAntialignmentRigid):
+            # steps listed in reverse of application order (recall that's right-to-left)
+            # 1) slide along x-axis +2 units to get conn_b anchor to origin
+            # 2) rotate one more quarter turn to get bond vectors antiparallel
+            # 3) translate 1 more unit along x to antialign linker (1 unit from anchor)
+            transform_expected = (
+                RigidTransform.from_translation(np.array([1.0, 0.0, 0.0]))
+                * RigidTransform.from_rotation(
+                    Rotation.from_rotvec(np.pi / 2 * np.array([0.0, 0.0, 1.0])),
+                )
+                * RigidTransform.from_translation(np.array([2.0, 0.0, 0.0]))
+            )
+        elif isinstance(alignment, ConnectorAntialignmentBallistic):
+            transform_expected = conn_b.rotation_about_anchor(
+                Rotation.from_rotvec(-np.pi / 2 * np.array([0.0, 0.0, 1.0])),
+            )
+        else:
+            raise TypeError
+
+        conn_b_initial = conn_b.copy()
+        transform_actual = alignment.antialign_one_sided(
+            align_connector=conn_b,
+            to_connector=conn_a,
+            roll_back_transform=True,
+            match_bond_length=False,
+        )
+
+        assert transform_actual is not None
+        assert_allclose(
+            transform_expected.as_matrix(),
+            transform_actual.as_matrix(),
+            atol=1e-8,
+        )
+        print(conn_b_initial.bond_length)
+        print(conn_b.bond_length)
+        assert conn_b_initial.coincides_with(conn_b)  # test that original is unmodified
+
     def test_one_sided_antialigment_out_of_place(
         self, alignment: ConnectorAntialignmentStrategy
     ) -> None:
@@ -136,7 +201,7 @@ class TestAntialignment:
             match_bond_length=True,
         )
 
-        assert conn_b_initial.coincides_with(conn_b)  # test original is unmodified
+        assert conn_b_initial.coincides_with(conn_b)  # test that original is unmodified
         assert_allclose(
             conn_b_aligned.linker.position,
             conn_a.anchor.position,
@@ -162,12 +227,12 @@ class TestAntialignment:
     ) -> None:
         """Replaying the returned transforms reproduces direct mutual alignment."""
         conn_a = Connector(
-            AttachmentPoint(position=np.array([0.0, 0.0, 0.0])),
-            AttachmentPoint(position=np.array([0.0, 0.0, 1.0])),
+            anchor=AttachmentPoint(position=np.array([0.0, 0.0, 0.0])),
+            linker=AttachmentPoint(position=np.array([0.0, 0.0, 1.0])),
         )
         conn_b = Connector(
-            AttachmentPoint(position=np.array([3.0, 0.0, 0.0])),
-            AttachmentPoint(position=np.array([3.0, 2.0, 0.0])),
+            anchor=AttachmentPoint(position=np.array([3.0, 0.0, 0.0])),
+            linker=AttachmentPoint(position=np.array([3.0, 2.0, 0.0])),
         )
         direct_a, direct_b = conn_a.copy(), conn_b.copy()
         alignment.antialign_mutually(direct_a, direct_b)
