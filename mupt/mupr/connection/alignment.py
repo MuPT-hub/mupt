@@ -7,7 +7,7 @@ import logging
 
 LOGGER = logging.getLogger(__name__)
 
-from typing import Iterator, Optional
+from typing import Generator, Optional
 from abc import ABC, abstractmethod
 from contextlib import contextmanager
 
@@ -223,6 +223,33 @@ class ConnectorAntialignmentStrategy(ABC):
         """
         ...
 
+    @contextmanager
+    def _antialignment_one_sided(
+        self,
+        align_connector: Connector,
+        to_connector: Connector,
+        *,
+        roll_back_transform: bool,
+        match_bond_length: bool,
+    ) -> Generator[RigidTransform, None, None]:
+        """Apply an alignment and optionally undo its rigid motion on exit."""
+        transformation = self.antialignment_transformation(
+            align_connector, to_connector=to_connector
+        )
+        align_connector.rigidly_transform(transformation)
+        try:
+            if match_bond_length:
+                self._match_bond_length(
+                    align_connector=align_connector,
+                    to_connector=to_connector,
+                )
+            yield transformation
+        finally:
+            # TB TODO: rather than inverting, just don;t apply in the first place
+            # ensure bond-length adjustment behavior has clear, documented interaction
+            if roll_back_transform:
+                align_connector.rigidly_transform(transformation.inv())
+
     def antialign_one_sided(
         self,
         align_connector: Connector,
@@ -284,31 +311,6 @@ class ConnectorAntialignmentStrategy(ABC):
         ) as transformation:
             if roll_back_transform:
                 return transformation
-
-    @contextmanager
-    def _antialignment_one_sided(
-        self,
-        align_connector: Connector,
-        to_connector: Connector,
-        *,
-        roll_back_transform: bool,
-        match_bond_length: bool,
-    ) -> Iterator[RigidTransform]:
-        """Apply an alignment and optionally undo its rigid motion on exit."""
-        transformation = self.antialignment_transformation(
-            align_connector, to_connector=to_connector
-        )
-        align_connector.rigidly_transform(transformation)
-        try:
-            if match_bond_length:
-                self._match_bond_length(
-                    align_connector=align_connector,
-                    to_connector=to_connector,
-                )
-            yield transformation
-        finally:
-            if roll_back_transform:
-                align_connector.rigidly_transform(transformation.inv())
 
     def antialigned_one_sided(
         self,
