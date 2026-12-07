@@ -206,19 +206,49 @@ def test_react_molecules_to_product_bails_on_unknown_reactant(seeded_inputs, cap
     assert seeded_inputs['repeat_units'] == []
 
 
+def test_react_molecules_to_product_attaches_prim_and_mol_to_molecules_only(reacted_inputs):
+    '''A reactant's primitive and RDKit mol live on `molecules`; `monomers` stays as the config gave it.'''
+    mpd = reacted_inputs['molecules'][0]
+    assert mpd['prim'] is not None and mpd['mol'] is not None
+    assert reacted_inputs['monomers'][0] == {'name': 'MPD', 'smiles': 'c1ccc(N)cc1N'}
+
+
+def test_build_monomers_builds_a_monomer_no_reaction_uses(seeded_inputs):
+    '''A spectator carries a primitive and an RDKit mol like the reactants do.'''
+    seeded_inputs['molecules'].append({'name': 'WAT', 'smiles': 'O'})
+
+    react_pi.build_monomers(seeded_inputs)
+
+    for molecule in seeded_inputs['molecules']:
+        assert molecule['prim'] is not None and molecule['mol'] is not None
+
+
+def test_react_molecules_to_product_reuses_built_monomers(seeded_inputs):
+    '''Reacting a monomer built up front keeps the primitive it already has.'''
+    react_pi.build_monomers(seeded_inputs)
+    mpd_prim = seeded_inputs['molecules'][0]['prim']
+
+    react_pi.react_molecules_to_product(seeded_inputs, REACTION)
+
+    assert seeded_inputs['molecules'][0]['prim'] is mpd_prim
+
+
 def test_react_molecules_to_product_skips_regenerating_known_molecules(seeded_inputs, capsys):
     '''Molecules that already carry a primitive and RDKit mol are not rebuilt.'''
     react_pi.react_molecules_to_product(seeded_inputs, REACTION)
     first_pass_prim = seeded_inputs['molecules'][0]['prim']
+    first_pass_mol = seeded_inputs['molecules'][0]['mol']
     capsys.readouterr()  # discard first-pass output
 
     react_pi.react_molecules_to_product(seeded_inputs, REACTION)
     output = capsys.readouterr().out
 
-    assert 'Primitive already exists' in output
+    # keeping an existing monomer is not news; only the products are reported
+    assert 'Primitive already exists' not in output
     assert 'already known' in output
-    # the existing primitive object was reused, not replaced
+    # the existing primitive and RDKit mol objects were reused, not replaced
     assert seeded_inputs['molecules'][0]['prim'] is first_pass_prim
+    assert seeded_inputs['molecules'][0]['mol'] is first_pass_mol
 
 
 def test_identify_reactive_sites_bails_when_molecule_unprocessed(seeded_inputs, capsys):

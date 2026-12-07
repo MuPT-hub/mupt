@@ -52,13 +52,14 @@ def test_make_pi_orchestrates_reactions_then_systems(minimal_inputs_file):
     '''make_pi seeds working lists, drives react_pi per reaction then init_pi per system, and returns inputs.'''
     manager = Mock()  # records cross-mock call ordering
     with (
+        patch.object(react_pi, 'build_monomers') as m_build,
         patch.object(react_pi, 'react_molecules_to_product') as m_react,
         patch.object(react_pi, 'identify_reactive_sites') as m_ident,
         patch.object(react_pi, 'map_product_atoms_to_reactants') as m_map,
         patch.object(init_pi, 'generate_config_file') as m_gen,
         patch.object(init_pi, 'fill_config') as m_fill,
     ):
-        for name, mock in [('react', m_react), ('ident', m_ident), ('map', m_map),
+        for name, mock in [('build', m_build), ('react', m_react), ('ident', m_ident), ('map', m_map),
                            ('gen', m_gen), ('fill', m_fill)]:
             manager.attach_mock(mock, name)
         inputs = make_pi(str(minimal_inputs_file))
@@ -75,9 +76,12 @@ def test_make_pi_orchestrates_reactions_then_systems(minimal_inputs_file):
     # react_pi entry point called once per reaction, with (inputs, reaction_key)
     assert m_react.call_args == call(inputs, 'rxn1')
 
-    # exact call sequence for 1 reaction + 1 system: all react_pi steps, then init_pi steps
+    # every monomer is built once, up front, with the whole inputs
+    assert m_build.call_args == call(inputs)
+
+    # exact call sequence for 1 reaction + 1 system: build monomers, all react_pi steps, then init_pi steps
     sequence = [recorded[0] for recorded in manager.mock_calls]
-    assert sequence == ['react', 'ident', 'map', 'gen', 'fill']
+    assert sequence == ['build', 'react', 'ident', 'map', 'gen', 'fill']
 
 
 def test_make_pi_accepts_a_config_dict(minimal_inputs_file):
@@ -86,6 +90,7 @@ def test_make_pi_accepts_a_config_dict(minimal_inputs_file):
     preloaded = yaml.safe_load(minimal_inputs_file.read_text())
 
     with (
+        patch.object(react_pi, 'build_monomers'),
         patch.object(react_pi, 'react_molecules_to_product'),
         patch.object(react_pi, 'identify_reactive_sites'),
         patch.object(react_pi, 'map_product_atoms_to_reactants'),

@@ -1,3 +1,8 @@
+'''Run a config's reactions on its monomers to find the repeat units, condensates and reacting atoms'''
+
+__author__ = 'Naomi Trampe, Salman Bin Kashif'
+__email__ = 'tramp037@umn.edu, salmanbinkashif@gmail.com'
+
 from mupt.interfaces.rdkit import primitive_to_rdkit
 from mupt.interfaces.smiles import primitive_from_smiles
 
@@ -33,6 +38,24 @@ def _repeat_unit_index(product_mols, reacting_map_numbers):
             return k
     raise ValueError(f'No product carries all reacting atoms (map numbers {sorted(reacting_map_numbers)})')
 
+def _build_molecule(molecule):
+    '''Attach a molecule's primitive and RDKit molecule from its SMILES, keeping any it already has.'''
+    if 'prim' not in molecule:
+        molecule['prim'] = primitive_from_smiles(molecule['smiles'], ensure_explicit_Hs=True, embed_positions=True)
+    if 'mol' not in molecule:
+        molecule['mol'] = primitive_to_rdkit(molecule['prim'])
+
+def build_monomers(inputs):
+    '''Build every monomer in `molecules`, so one no reaction uses still gets its structure file.
+
+    Parameters
+    ----------
+    inputs : dict
+        The reactions config, carrying the `molecules` working list.
+    '''
+    for molecule in inputs['molecules']:
+        _build_molecule(molecule)
+
 def react_molecules_to_product(inputs, reaction, ex_h_template=False):
 
     react_mols = []
@@ -44,35 +67,11 @@ def react_molecules_to_product(inputs, reaction, ex_h_template=False):
                 if 'smiles' not in molecule:
                     print(f"Error: Reactant {reactant} does not have a SMILES string defined. Please add a 'smiles' entry for this reactant in the input file.")
                     return
-                # generate the primitive and RDKit molecule for the reactant if not already done
-                if 'prim' in molecule:
-                    print(f"Primitive already exists for reactant {reactant}. Skipping primitive generation.")
-                else:
-                    primitive = primitive_from_smiles(molecule['smiles'], ensure_explicit_Hs=True, embed_positions=True)
-                    inputs['molecules'][j]['prim'] = primitive
-                if 'mol' in molecule:
-                    print(f"RDKit molecule already exists for reactant {reactant}. Skipping RDKit molecule generation.")
-                else:
-                    mol = primitive_to_rdkit(molecule['prim'])
-                    inputs['molecules'][j]['mol'] = mol
+                _build_molecule(molecule)
                 if not ex_h_template:
                     react_mols.append(Chem.MolFromSmiles(Chem.MolToSmiles(molecule['mol'])))
                 else:
                     react_mols.append(molecule['mol'])
-        # add info to inputs['monomers'] also
-        for j, monomer in enumerate(inputs['monomers']):
-            if monomer['name'] == reactant:
-                # generate the primitive and RDKit molecule for the reactant if not already done
-                if 'prim' in monomer:
-                    print(f"Primitive already exists for reactant {reactant}. Skipping primitive generation.")
-                else:
-                    primitive = primitive_from_smiles(monomer['smiles'], ensure_explicit_Hs=True, embed_positions=True)
-                    inputs['monomers'][j]['prim'] = primitive
-                if 'mol' in monomer:
-                    print(f"RDKit molecule already exists for reactant {reactant}. Skipping RDKit molecule generation.")
-                else:
-                    mol = primitive_to_rdkit(monomer['prim'])
-                    inputs['monomers'][j]['mol'] = mol
 
         
     if len(react_mols) != len(reaction_info['reactants']):

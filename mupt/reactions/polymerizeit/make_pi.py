@@ -20,6 +20,8 @@ def make_pi(inputs):
     inputs['repeat_units'] = []
     inputs['byproducts'] = []
 
+    react_pi.build_monomers(inputs)
+
     for reaction in inputs['reactions']:
 
         # react the monomers to form the dimer and create primitives and RDKit molecules
