@@ -69,6 +69,26 @@ def prepare_reactions(inputs):
 REQUIRED_REACTION_KEYS = ('reactants', 'react_template', 'react_idx',
                           'products', 'prod_template', 'prod_idx')
 REQUIRED_MONOMER_KEYS = ('name', 'smiles')
+# Entry i of each of these lists describes reactant i.
+PAIRED_REACTION_KEYS = ('reactants', 'react_template', 'react_idx')
+
+
+def _monomer_names(monomers):
+    '''List the names in the config's `monomers` entry, or nothing if it is malformed.
+
+    Parameters
+    ----------
+    monomers : object
+        The config's `monomers` entry.
+
+    Returns
+    -------
+    list
+        The `name` of each entry that is a mapping and has one.
+    '''
+    if not isinstance(monomers, list):
+        return []
+    return [monomer['name'] for monomer in monomers if isinstance(monomer, dict) and 'name' in monomer]
 
 
 def _monomer_representation_problems(monomer, label):
@@ -98,6 +118,49 @@ def _monomer_representation_problems(monomer, label):
     return []
 
 
+def _reaction_list_problems(name, reaction, monomers):
+    '''Cross-check one reaction's per-reactant lists against each other and against the monomers.
+
+    Parameters
+    ----------
+    name : str
+        The reaction's name.
+    reaction : dict
+        The reaction template. Keys it lacks are skipped, since validate_config reports those itself.
+    monomers : object
+        The config's `monomers` entry. Reactants are only checked if it is a non-empty list.
+
+    Returns
+    -------
+    list of str
+        One message per problem found.
+    '''
+    problems = []
+
+    paired = {}
+    for key in PAIRED_REACTION_KEYS:
+        if key not in reaction:
+            continue
+        if isinstance(reaction[key], list):
+            paired[key] = reaction[key]
+        else:
+            problems.append(f'reactions.{name}.{key} must be a list')
+
+    lengths = {key: len(value) for key, value in paired.items()}
+    if len(set(lengths.values())) > 1:
+        problems.append(f'reactions.{name} lists must have one entry per reactant, but have lengths {lengths}')
+
+    if isinstance(monomers, list) and monomers:
+        for reactant in paired.get('reactants', []):
+            if reactant not in _monomer_names(monomers):
+                problems.append(f"reactions.{name} reactant {reactant!r} is not a monomer. Every reactant must be "
+                                "listed under 'monomers', so check the spelling. If it is the product of another "
+                                "reaction: PolymerizeIt! supports reactions on another reaction's product, but "
+                                "mupt does not yet. That gap is on the mupt side and is being worked on.")
+
+    return problems
+
+
 def validate_config(inputs):
     '''Check the engine-agnostic structure of a reactions config.
 
@@ -113,7 +176,8 @@ def validate_config(inputs):
     Raises
     ------
     ValueError
-        If any required key is missing or malformed, listing all of them.
+        If any required key is missing or malformed, or a reaction's lists disagree with each other or
+        with the monomers, listing all of them.
     '''
     problems = []
 
@@ -141,6 +205,7 @@ def validate_config(inputs):
             for key in REQUIRED_REACTION_KEYS:
                 if key not in reaction:
                     problems.append(f"reactions.{name} is missing '{key}'")
+            problems.extend(_reaction_list_problems(name, reaction, monomers))
 
     engine = inputs.get('reaction_engine')
     if not isinstance(engine, dict):

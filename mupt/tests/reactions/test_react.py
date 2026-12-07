@@ -3,6 +3,8 @@
 __author__ = 'Salman Bin Kashif'
 __email__ = 'salmanbinkashif@gmail.com'
 
+import subprocess
+import sys
 import textwrap
 from unittest.mock import patch
 
@@ -194,12 +196,118 @@ def test_validate_config_reports_an_unparsable_smiles_with_the_other_problems():
     assert "reactions.rxn1 is missing 'prod_template'" in str(excinfo.value)
 
 
+@pytest.mark.parametrize('name', ['polyamide', 'epoxy_primary', 'a-b', 'a b/c', '1rxn', 1])
+def test_validate_config_leaves_reaction_names_unrestricted(name):
+    '''A reaction name only labels its reference reactions, so no rule applies to it.'''
+    inputs = _config()
+    inputs['reactions'] = {name: inputs['reactions']['rxn1']}
+
+    validate_config(inputs)
+
+
+def test_validate_config_rejects_a_reactant_that_is_not_a_monomer():
+    '''A reactant must name a monomer. The message quotes the reactant, so a typo is easy to find.'''
+    inputs = _config()
+    inputs['reactions']['rxn1']['reactants'] = ['A', 'DIM']
+
+    with pytest.raises(ValueError, match="reactions.rxn1 reactant 'DIM' is not a monomer"):
+        validate_config(inputs)
+
+
+def test_validate_config_explains_both_reasons_a_reactant_may_not_be_a_monomer():
+    '''A typo and a chained reaction land on the same line, so the message serves both.'''
+    inputs = _config()
+    inputs['reactions']['rxn1']['reactants'] = ['A', 'DIM']
+
+    with pytest.raises(ValueError) as excinfo:
+        validate_config(inputs)
+
+    message = str(excinfo.value)
+    assert 'check the spelling' in message
+    assert "PolymerizeIt! supports reactions on another reaction's product" in message
+    assert 'gap is on the mupt side and is being worked on' in message
+
+
+@pytest.mark.parametrize('key, value', [
+    ('reactants', ['A']),
+    ('react_template', ['[O:1]', '[N:2]', '[C:3]']),
+    ('react_idx', [0]),
+])
+def test_validate_config_rejects_lists_of_different_lengths(key, value):
+    '''The per-reactant lists pair by position, so one of a different length cannot be matched up.'''
+    inputs = _config()
+    inputs['reactions']['rxn1'][key] = value
+
+    with pytest.raises(ValueError, match='reactions.rxn1 lists must have one entry per reactant'):
+        validate_config(inputs)
+
+
+@pytest.mark.parametrize('key, value', [('reactants', 'AB'), ('react_template', '[O:1]'), ('react_idx', 0)])
+def test_validate_config_rejects_a_per_reactant_entry_that_is_not_a_list(key, value):
+    '''A scalar has no entry per reactant; a string must not pass as a list of its characters.'''
+    inputs = _config()
+    inputs['reactions']['rxn1'][key] = value
+
+    with pytest.raises(ValueError, match=f'reactions.rxn1.{key} must be a list'):
+        validate_config(inputs)
+
+
+def test_validate_config_compares_only_the_lists_that_are_present():
+    '''A missing list is reported as missing, and the two left are still compared with each other.'''
+    inputs = _config()
+    del inputs['reactions']['rxn1']['react_template']
+    inputs['reactions']['rxn1']['react_idx'] = [0]
+
+    with pytest.raises(ValueError) as excinfo:
+        validate_config(inputs)
+
+    message = str(excinfo.value)
+    assert "reactions.rxn1 is missing 'react_template'" in message
+    assert 'one entry per reactant' in message
+
+
+@pytest.mark.parametrize('monomers', [None, [], 'A'])
+def test_validate_config_skips_the_reactant_check_without_usable_monomers(monomers):
+    '''With no monomers to compare to, only that is reported, not every reactant as well.'''
+    inputs = _config()
+    inputs['monomers'] = monomers
+
+    with pytest.raises(ValueError) as excinfo:
+        validate_config(inputs)
+
+    message = str(excinfo.value)
+    assert "'monomers' must be a non-empty list" in message
+    assert 'is not a monomer' not in message
+
+
+def test_validate_config_survives_a_malformed_monomer_entry():
+    '''A monomer that is not a mapping is reported, and does not crash the reactant check.'''
+    inputs = _config()
+    inputs['monomers'][1] = 'B'
+
+    with pytest.raises(ValueError) as excinfo:
+        validate_config(inputs)
+
+    message = str(excinfo.value)
+    assert 'monomers[1] must be a mapping' in message
+    assert "reactant 'B' is not a monomer" in message
+
+
+def test_importing_the_dispatcher_does_not_import_rdkit():
+    '''This module only dispatches, so RDKit stays out of it until a config is checked.'''
+    code = "import sys, mupt.reactions.react; sys.exit('rdkit' in sys.modules)"
+
+    assert subprocess.run([sys.executable, '-c', code], check=False).returncode == 0
+
+
 def test_validate_config_reports_every_problem_at_once():
     '''One run surfaces the whole list, so a broken config is not fixed one error per attempt.'''
     inputs = _config()
     del inputs['monomers'][0]['smiles']
     del inputs['reactions']['rxn1']['prod_idx']
     del inputs['reaction_engine']['inputs']
+    inputs['reactions']['rxn1']['reactants'] = ['A', 'C']
+    inputs['reactions']['rxn1']['react_idx'] = [0]
 
     with pytest.raises(ValueError) as excinfo:
         validate_config(inputs)
@@ -207,4 +315,6 @@ def test_validate_config_reports_every_problem_at_once():
     message = str(excinfo.value)
     assert "monomers[0] is missing 'smiles'" in message
     assert "reactions.rxn1 is missing 'prod_idx'" in message
+    assert "reactions.rxn1 reactant 'C' is not a monomer" in message
+    assert 'reactions.rxn1 lists must have one entry per reactant' in message
     assert "reaction_engine is missing an 'inputs' mapping" in message
