@@ -680,6 +680,17 @@ def test_validate_config_requires_the_sizing_keys_fill_config_can_actually_use(k
         init_pi.validate_config(inputs)
 
 
+@pytest.mark.parametrize('key', ['products', 'prod_idx'])
+def test_validate_config_still_requires_the_product_keys(key):
+    '''The engine-agnostic check dropped these, but react_molecules_to_product still reads them.'''
+    inputs = _valid_engine_config()
+    inputs['reactions'] = {'polyamide': {'products': ['DIM', 'HCL'], 'prod_idx': [0, 1]}}
+    del inputs['reactions']['polyamide'][key]
+
+    with pytest.raises(ValueError, match=f"reactions.polyamide is missing '{key}', which PolymerizeIt! still needs"):
+        init_pi.validate_config(inputs)
+
+
 def test_validate_config_reports_every_engine_problem_at_once():
     '''One run surfaces the whole list rather than one error per attempt.'''
     inputs = _valid_engine_config()

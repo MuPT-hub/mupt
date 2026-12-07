@@ -66,8 +66,7 @@ def prepare_reactions(inputs):
 # Keys every reactions config carries, whichever engine runs it. The per-reaction keys are the reaction
 # template: which molecules react, the SMARTS patterns matching their reactive groups, and which atom of
 # each pattern reacts. The *molecule* atom indices are derived from these, not supplied.
-REQUIRED_REACTION_KEYS = ('reactants', 'react_template', 'react_idx',
-                          'products', 'prod_template', 'prod_idx')
+REQUIRED_REACTION_KEYS = ('reactants', 'react_template', 'react_idx', 'prod_template')
 REQUIRED_MONOMER_KEYS = ('name', 'smiles')
 # Entry i of each of these lists describes reactant i.
 PAIRED_REACTION_KEYS = ('reactants', 'react_template', 'react_idx')

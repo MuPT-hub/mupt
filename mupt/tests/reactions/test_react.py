@@ -17,7 +17,7 @@ from mupt.reactions.react import prepare_reactions, validate_config
 # Minimal reactions config carrying exactly what validate_config requires and nothing more, so a test
 # that drops one key is dropping the only copy of it.
 MINIMAL_CONFIG_YAML = textwrap.dedent('''\
-    dirname: test_poly
+    project_name: test_poly
     monomers:
       - {name: A, smiles: 'CCO'}
       - {name: B, smiles: 'CCN'}
@@ -26,9 +26,7 @@ MINIMAL_CONFIG_YAML = textwrap.dedent('''\
         reactants: [A, B]
         react_template: ['[O:1]', '[N:2]']
         react_idx: [0, 0]
-        products: [DIM]
         prod_template: ['[O:1][N:2]']
-        prod_idx: [0]
     reaction_engine:
       name: polymerizeit
       inputs: {protocol: default, ff_tool: ambertools, force_field: gaff}
@@ -237,65 +235,14 @@ def test_validate_config_requires_the_engine_to_be_named():
         validate_config(_config(None))
 
 
-@pytest.mark.parametrize('key', ['reactants', 'react_template', 'react_idx',
-                                 'products', 'prod_template', 'prod_idx'])
+@pytest.mark.parametrize('key', ['reactants', 'react_template', 'react_idx', 'prod_template'])
 def test_validate_config_requires_every_reaction_template_key(key):
-    '''react_pi reads all six template keys, so a reaction missing any one is rejected up front.'''
+    '''react_pi reads all four template keys, so a reaction missing any one is rejected up front.'''
     inputs = _config()
     del inputs['reactions']['rxn1'][key]
 
     with pytest.raises(ValueError, match=f"reactions.rxn1 is missing '{key}'"):
         validate_config(inputs)
-
-
-@pytest.mark.parametrize('key', ['name', 'smiles'])
-def test_validate_config_requires_each_monomer_to_be_named_and_have_smiles(key):
-    '''A monomer without a name or a SMILES string cannot be built into a primitive.'''
-    inputs = _config()
-    del inputs['monomers'][1][key]
-
-    with pytest.raises(ValueError, match=f"monomers\\[1\\] is missing '{key}'"):
-        validate_config(inputs)
-
-
-@pytest.mark.parametrize('smiles', ['not smiles', 'C(C)(C)(C)(C)C', '', 5, None])
-def test_validate_config_rejects_a_monomer_that_cannot_be_built(smiles):
-    '''A SMILES RDKit cannot read is a config problem, reported before any chemistry.'''
-    inputs = _config()
-    inputs['monomers'][1]['smiles'] = smiles
-
-    with pytest.raises(ValueError, match=r'monomers\[1\] has a SMILES that cannot be parsed'):
-        validate_config(inputs)
-
-
-def test_validate_config_checks_a_monomer_no_reaction_uses():
-    '''Every monomer is built, so a spectator needs a valid representation too.'''
-    inputs = _config()
-    inputs['monomers'].append({'name': 'S', 'smiles': 'not smiles'})
-
-    with pytest.raises(ValueError, match=r'monomers\[2\] has a SMILES that cannot be parsed'):
-        validate_config(inputs)
-
-
-def test_validate_config_accepts_a_monomer_no_reaction_uses():
-    '''A spectator such as a solvent is a monomer like any other.'''
-    inputs = _config()
-    inputs['monomers'].append({'name': 'S', 'smiles': 'O'})
-
-    validate_config(inputs)
-
-
-def test_validate_config_reports_an_unparsable_smiles_with_the_other_problems():
-    '''The representation check joins the same list as every other problem.'''
-    inputs = _config()
-    inputs['monomers'][0]['smiles'] = 'not smiles'
-    del inputs['reactions']['rxn1']['prod_template']
-
-    with pytest.raises(ValueError) as excinfo:
-        validate_config(inputs)
-
-    assert 'monomers[0] has a SMILES that cannot be parsed' in str(excinfo.value)
-    assert "reactions.rxn1 is missing 'prod_template'" in str(excinfo.value)
 
 
 @pytest.mark.parametrize('name', ['polyamide', 'epoxy_primary', 'a-b', 'a b/c', '1rxn', 1])
@@ -328,6 +275,24 @@ def test_validate_config_explains_both_reasons_a_reactant_may_not_be_a_monomer()
     assert 'check the spelling' in message
     assert "PolymerizeIt! supports reactions on another reaction's product" in message
     assert 'gap is on the mupt side and is being worked on' in message
+
+
+def test_validate_config_leaves_the_simulation_engine_to_polymerizeit():
+    '''`simulation_engine` is a PolymerizeIt! input: another engine's config never meets that check.'''
+    inputs = _config('reacter')
+    inputs['reaction_engine']['inputs']['simulation_engine'] = 'lammps'
+
+    validate_config(inputs)
+
+
+def test_validate_config_leaves_the_old_product_keys_to_the_engine():
+    '''A REACTER config may still carry `products` and `prod_idx`: only PolymerizeIt! rejects them.'''
+    inputs = _config('reacter')
+    inputs['reactions']['rxn1'].update({'products': ['AB'], 'prod_idx': [0, 1]})
+
+    validate_config(inputs)
+    with pytest.raises(NotImplementedError, match='AutoREACTER'):
+        prepare_reactions(inputs)
 
 
 @pytest.mark.parametrize('key, value', [
@@ -395,6 +360,56 @@ def test_validate_config_survives_a_malformed_monomer_entry():
     assert "reactant 'B' is not a monomer" in message
 
 
+@pytest.mark.parametrize('key', ['name', 'smiles'])
+def test_validate_config_requires_each_monomer_to_be_named_and_have_smiles(key):
+    '''A monomer without a name or a SMILES string cannot be built into a primitive.'''
+    inputs = _config()
+    del inputs['monomers'][1][key]
+
+    with pytest.raises(ValueError, match=f"monomers\\[1\\] is missing '{key}'"):
+        validate_config(inputs)
+
+
+@pytest.mark.parametrize('smiles', ['not smiles', 'C(C)(C)(C)(C)C', '', 5, None])
+def test_validate_config_rejects_a_monomer_that_cannot_be_built(smiles):
+    '''A SMILES RDKit cannot read is a config problem, reported before any chemistry.'''
+    inputs = _config()
+    inputs['monomers'][1]['smiles'] = smiles
+
+    with pytest.raises(ValueError, match=r'monomers\[1\] has a SMILES that cannot be parsed'):
+        validate_config(inputs)
+
+
+def test_validate_config_checks_a_monomer_no_reaction_uses():
+    '''Every monomer is built, so a spectator needs a valid representation too.'''
+    inputs = _config()
+    inputs['monomers'].append({'name': 'S', 'smiles': 'not smiles'})
+
+    with pytest.raises(ValueError, match=r'monomers\[2\] has a SMILES that cannot be parsed'):
+        validate_config(inputs)
+
+
+def test_validate_config_accepts_a_monomer_no_reaction_uses():
+    '''A spectator such as a solvent is a monomer like any other.'''
+    inputs = _config()
+    inputs['monomers'].append({'name': 'S', 'smiles': 'O'})
+
+    validate_config(inputs)
+
+
+def test_validate_config_reports_an_unparsable_smiles_with_the_other_problems():
+    '''The representation check joins the same list as every other problem.'''
+    inputs = _config()
+    inputs['monomers'][0]['smiles'] = 'not smiles'
+    del inputs['reactions']['rxn1']['prod_template']
+
+    with pytest.raises(ValueError) as excinfo:
+        validate_config(inputs)
+
+    assert 'monomers[0] has a SMILES that cannot be parsed' in str(excinfo.value)
+    assert "reactions.rxn1 is missing 'prod_template'" in str(excinfo.value)
+
+
 def test_importing_the_dispatcher_does_not_import_rdkit():
     '''This module only dispatches, so RDKit stays out of it until a config is checked.'''
     code = "import sys, mupt.reactions.react; sys.exit('rdkit' in sys.modules)"
@@ -406,7 +421,7 @@ def test_validate_config_reports_every_problem_at_once():
     '''One run surfaces the whole list, so a broken config is not fixed one error per attempt.'''
     inputs = _config()
     del inputs['monomers'][0]['smiles']
-    del inputs['reactions']['rxn1']['prod_idx']
+    del inputs['reactions']['rxn1']['prod_template']
     del inputs['reaction_engine']['inputs']
     inputs['reactions']['rxn1']['reactants'] = ['A', 'C']
     inputs['reactions']['rxn1']['react_idx'] = [0]
@@ -416,7 +431,7 @@ def test_validate_config_reports_every_problem_at_once():
 
     message = str(excinfo.value)
     assert "monomers[0] is missing 'smiles'" in message
-    assert "reactions.rxn1 is missing 'prod_idx'" in message
+    assert "reactions.rxn1 is missing 'prod_template'" in message
     assert "reactions.rxn1 reactant 'C' is not a monomer" in message
     assert 'reactions.rxn1 lists must have one entry per reactant' in message
     assert "reaction_engine is missing an 'inputs' mapping" in message

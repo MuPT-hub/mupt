@@ -337,5 +337,15 @@ def validate_config(inputs):
                 if key not in system:
                     problems.append(f"system_parameters[{i}] is missing '{key}'")
 
+    # this workflow still takes each reaction's products from the config, so the keys the engine-agnostic
+    # check no longer requires are required here
+    reactions = inputs.get('reactions')
+    if isinstance(reactions, dict):
+        for name, reaction in reactions.items():
+            if isinstance(reaction, dict):
+                for key in ('products', 'prod_idx'):
+                    if key not in reaction:
+                        problems.append(f"reactions.{name} is missing '{key}', which PolymerizeIt! still needs")
+
     if problems:
         raise ValueError('Config cannot drive PolymerizeIt!:\n  - ' + '\n  - '.join(problems))
