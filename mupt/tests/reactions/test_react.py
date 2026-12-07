@@ -129,6 +129,108 @@ def test_validate_config_rejects_a_missing_top_level_section(section):
         validate_config(inputs)
 
 
+def test_validate_config_accepts_monomer_counts_in_place_of_ratios():
+    '''A system may give its molecule counts directly.'''
+    inputs = _config()
+    inputs['system_parameters'][0] = {'name': 'sysA', 'monomer_counts': {'A': 10, 'B': 10}}
+
+    validate_config(inputs)
+
+
+def test_validate_config_rejects_a_system_giving_both_size_modes():
+    '''Counts and ratios could disagree, so a system may not give both.'''
+    inputs = _config()
+    inputs['system_parameters'][0]['monomer_counts'] = {'A': 10, 'B': 10}
+
+    with pytest.raises(ValueError, match=r"system_parameters\[0\] must give .* not both"):
+        validate_config(inputs)
+
+
+@pytest.mark.parametrize('system', [{'name': 'sysA'}, {'name': 'sysA', 'box_size': [5.0, 5.0, 5.0]},
+                                    {'name': 'sysA', 'total_monomers': 100}])
+def test_validate_config_rejects_a_system_giving_no_size_mode(system):
+    '''Nothing else sizes a system, so it is rejected rather than failing inside the engine.'''
+    inputs = _config()
+    inputs['system_parameters'][0] = system
+
+    with pytest.raises(ValueError, match=r"system_parameters\[0\] must give 'monomer_counts' or 'monomer_ratios'"):
+        validate_config(inputs)
+
+
+@pytest.mark.parametrize('missing', ['total_atoms', 'monomer_ratios'])
+def test_validate_config_requires_ratios_and_total_atoms_together(missing):
+    '''Each of the pair is useless without the other.'''
+    inputs = _config()
+    del inputs['system_parameters'][0][missing]
+
+    with pytest.raises(ValueError, match=rf"system_parameters\[0\] is missing '{missing}'"):
+        validate_config(inputs)
+
+
+def test_validate_config_reports_system_problems_with_the_others():
+    '''A sizing problem joins the same list as every other problem.'''
+    inputs = _config()
+    del inputs['monomers'][0]['smiles']
+    inputs['system_parameters'][0] = {'name': 'sysA'}
+
+    with pytest.raises(ValueError) as excinfo:
+        validate_config(inputs)
+
+    assert "monomers[0] is missing 'smiles'" in str(excinfo.value)
+    assert "system_parameters[0] must give 'monomer_counts'" in str(excinfo.value)
+
+
+@pytest.mark.parametrize('system, key', [
+    ({'monomer_counts': {}}, 'monomer_counts'),
+    ({'monomer_counts': {'A': 0, 'B': 0}}, 'monomer_counts'),
+    ({'monomer_ratios': {'A': 0, 'B': 0}, 'total_atoms': 100}, 'monomer_ratios'),
+], ids=['empty-counts', 'zero-counts', 'zero-ratios'])
+def test_validate_config_rejects_a_system_with_no_molecules(system, key):
+    '''Nothing above 0 would crash on the ratios or write an empty box, so it fails before any chemistry.'''
+    inputs = _config()
+    inputs['system_parameters'][0] = {'name': 'sysA', **system}
+    with pytest.raises(ValueError, match=rf"system_parameters\[0\] has no molecules: .* in '{key}'"):
+        validate_config(inputs)
+
+
+def test_validate_config_accepts_one_monomer_at_zero():
+    '''0 for one monomer is a valid choice: it only leaves that monomer out of the system.'''
+    inputs = _config()
+    inputs['system_parameters'][0] = {'name': 'sysA', 'monomer_counts': {'A': 10, 'B': 0}}
+    validate_config(inputs)
+
+
+@pytest.mark.parametrize('system', [{'monomer_counts': {'A': 10, 'TYPO': 10}},
+                                    {'total_atoms': 1000, 'monomer_ratios': {'A': 1.0, 'TYPO': 1.0}}])
+def test_validate_config_rejects_a_system_naming_an_unknown_monomer(system):
+    '''A misspelled monomer is caught before any chemistry, not as a bare KeyError after it.'''
+    inputs = _config()
+    inputs['system_parameters'][0] = {'name': 'sysA', **system}
+
+    with pytest.raises(ValueError, match=r"system_parameters\[0\]\.monomer_\w+ names 'TYPO', which is not a monomer"):
+        validate_config(inputs)
+
+
+def test_validate_config_accepts_a_system_leaving_out_a_monomer():
+    '''Leaving a monomer out is how a system asks for none of it.'''
+    inputs = _config()
+    inputs['system_parameters'][0] = {'name': 'sysA', 'monomer_counts': {'A': 10}}
+
+    validate_config(inputs)
+
+
+def test_validate_config_reports_an_unknown_monomer_with_the_other_problems():
+    '''An unknown name joins the same list, even in a system with a size problem of its own.'''
+    inputs = _config()
+    inputs['system_parameters'][0] = {'name': 'sysA', 'monomer_counts': {'TYPO': 10}, 'total_atoms': 100}
+
+    with pytest.raises(ValueError) as excinfo:
+        validate_config(inputs)
+
+    assert "not both" in str(excinfo.value)
+    assert "names 'TYPO'" in str(excinfo.value)
+
+
 def test_validate_config_requires_the_engine_to_be_named():
     '''An engine block with no name cannot select a workflow.'''
     with pytest.raises(ValueError, match="reaction_engine is missing 'name'"):

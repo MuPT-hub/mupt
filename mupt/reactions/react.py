@@ -216,5 +216,59 @@ def validate_config(inputs):
         if not isinstance(engine.get('inputs'), dict):
             problems.append("reaction_engine is missing an 'inputs' mapping")
 
+    systems = inputs.get('system_parameters')
+    if isinstance(systems, list):
+        for i, system in enumerate(systems):
+            if isinstance(system, dict):
+                problems.extend(system_size_problems(system, f'system_parameters[{i}]', monomers))
+
     if problems:
         raise ValueError('Invalid reactions config:\n  - ' + '\n  - '.join(problems))
+
+
+def system_size_problems(system, label, monomers=None):
+    '''Check that a system states its size in exactly one way, naming only monomers of the config.
+
+    A system gives either `monomer_counts`, or `monomer_ratios` together with `total_atoms`.
+    A single monomer may be 0, but at least one must be above 0.
+
+    Parameters
+    ----------
+    system : dict
+        One entry of `system_parameters`.
+    label : str
+        How to refer to this system in the messages.
+    monomers : object, optional
+        The config's `monomers` entry. Names in the system are only checked if it holds any.
+
+    Returns
+    -------
+    list of str
+        One message per problem; empty if the system is well formed.
+    '''
+    problems = []
+
+    ratio_keys = ('monomer_ratios', 'total_atoms')
+    given = [key for key in ratio_keys if key in system]
+    if 'monomer_counts' in system:
+        if given:
+            problems.append(f"{label} must give 'monomer_counts' or 'monomer_ratios' with 'total_atoms', not both")
+    elif not given:
+        problems.append(f"{label} must give 'monomer_counts' or 'monomer_ratios' with 'total_atoms'")
+    else:
+        problems.extend(f"{label} is missing '{key}'" for key in ratio_keys if key not in system)
+
+    monomer_names = _monomer_names(monomers)
+    if monomer_names:
+        for key in ('monomer_counts', 'monomer_ratios'):
+            listed = system.get(key)
+            if isinstance(listed, dict):
+                problems.extend(f'{label}.{key} names {name!r}, which is not a monomer'
+                                for name in listed if name not in monomer_names)
+
+    for key in ('monomer_counts', 'monomer_ratios'):
+        listed = system.get(key)
+        if isinstance(listed, dict) and all(isinstance(size, (int, float)) and size <= 0 for size in listed.values()):
+            problems.append(f"{label} has no molecules: at least one monomer needs a value above 0 in '{key}'")
+
+    return problems
