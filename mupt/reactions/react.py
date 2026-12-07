@@ -71,6 +71,33 @@ REQUIRED_REACTION_KEYS = ('reactants', 'react_template', 'react_idx',
 REQUIRED_MONOMER_KEYS = ('name', 'smiles')
 
 
+def _monomer_representation_problems(monomer, label):
+    '''Check that a monomer's SMILES can be parsed, whether or not a reaction uses it.
+
+    Parameters
+    ----------
+    monomer : dict
+        One entry of `monomers`.
+    label : str
+        How to refer to this monomer in the messages.
+
+    Returns
+    -------
+    list of str
+        One message per problem; empty if the monomer can be built.
+    '''
+    if 'smiles' not in monomer:
+        return []  # validate_config reports the missing key itself
+
+    # imported here so that importing this module, which only dispatches, stays light
+    from rdkit import Chem
+
+    smiles = monomer['smiles']
+    if not isinstance(smiles, str) or not smiles or Chem.MolFromSmiles(smiles) is None:
+        return [f'{label} has a SMILES that cannot be parsed: {smiles!r}']
+    return []
+
+
 def validate_config(inputs):
     '''Check the engine-agnostic structure of a reactions config.
 
@@ -101,6 +128,7 @@ def validate_config(inputs):
             for key in REQUIRED_MONOMER_KEYS:
                 if key not in monomer:
                     problems.append(f"monomers[{i}] is missing '{key}'")
+            problems.extend(_monomer_representation_problems(monomer, f'monomers[{i}]'))
 
     reactions = inputs.get('reactions')
     if not isinstance(reactions, dict) or not reactions:

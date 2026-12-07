@@ -154,6 +154,46 @@ def test_validate_config_requires_each_monomer_to_be_named_and_have_smiles(key):
         validate_config(inputs)
 
 
+@pytest.mark.parametrize('smiles', ['not smiles', 'C(C)(C)(C)(C)C', '', 5, None])
+def test_validate_config_rejects_a_monomer_that_cannot_be_built(smiles):
+    '''A SMILES RDKit cannot read is a config problem, reported before any chemistry.'''
+    inputs = _config()
+    inputs['monomers'][1]['smiles'] = smiles
+
+    with pytest.raises(ValueError, match=r'monomers\[1\] has a SMILES that cannot be parsed'):
+        validate_config(inputs)
+
+
+def test_validate_config_checks_a_monomer_no_reaction_uses():
+    '''Every monomer is built, so a spectator needs a valid representation too.'''
+    inputs = _config()
+    inputs['monomers'].append({'name': 'S', 'smiles': 'not smiles'})
+
+    with pytest.raises(ValueError, match=r'monomers\[2\] has a SMILES that cannot be parsed'):
+        validate_config(inputs)
+
+
+def test_validate_config_accepts_a_monomer_no_reaction_uses():
+    '''A spectator such as a solvent is a monomer like any other.'''
+    inputs = _config()
+    inputs['monomers'].append({'name': 'S', 'smiles': 'O'})
+
+    validate_config(inputs)
+
+
+def test_validate_config_reports_an_unparsable_smiles_with_the_other_problems():
+    '''The representation check joins the same list as every other problem.'''
+    inputs = _config()
+    inputs['monomers'][0]['smiles'] = 'not smiles'
+    del inputs['reactions']['rxn1']['prod_template']
+
+    with pytest.raises(ValueError) as excinfo:
+        validate_config(inputs)
+
+    assert 'monomers[0] has a SMILES that cannot be parsed' in str(excinfo.value)
+    assert "reactions.rxn1 is missing 'prod_template'" in str(excinfo.value)
+
+
 def test_validate_config_reports_every_problem_at_once():
     '''One run surfaces the whole list, so a broken config is not fixed one error per attempt.'''
     inputs = _config()
