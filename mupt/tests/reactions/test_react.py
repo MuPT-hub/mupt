@@ -9,7 +9,7 @@ from unittest.mock import patch
 import pytest
 import yaml
 
-from mupt.reactions.react import run_reactions, validate_config
+from mupt.reactions.react import prepare_reactions, validate_config
 
 
 # Minimal reactions config carrying exactly what validate_config requires and nothing more, so a test
@@ -37,7 +37,7 @@ MINIMAL_CONFIG_YAML = textwrap.dedent('''\
 
 @pytest.fixture(scope='function')
 def minimal_config_file(tmp_path):
-    '''Write a minimal reactions config (run_reactions accepts a path) and return it.'''
+    '''Write a minimal reactions config (prepare_reactions accepts a path) and return it.'''
     path = tmp_path / 'inputs.yaml'
     path.write_text(MINIMAL_CONFIG_YAML)
     return path
@@ -55,44 +55,44 @@ def _config(engine='polymerizeit'):
 
 # --- dispatch -------------------------------------------------------------------------------------
 
-def test_run_reactions_hands_a_polymerizeit_config_to_make_pi():
+def test_prepare_reactions_hands_a_polymerizeit_config_to_make_pi():
     '''The polymerizeit engine routes to make_pi, which receives the config dict the dispatcher read.'''
     inputs = _config('polymerizeit')
 
-    # make_pi is imported inside run_reactions, so patching its defining module is what takes effect
+    # make_pi is imported inside prepare_reactions, so patching its defining module is what takes effect
     with patch('mupt.reactions.polymerizeit.make_pi.make_pi') as m_make_pi:
-        result = run_reactions(inputs)
+        result = prepare_reactions(inputs)
 
     m_make_pi.assert_called_once_with(inputs)
     assert result is m_make_pi.return_value
 
 
 @pytest.mark.parametrize('engine', ['polymerizeit', 'PolymerizeIt', 'POLYMERIZEIT', '  polymerizeit  '])
-def test_run_reactions_matches_engine_names_case_insensitively(engine):
+def test_prepare_reactions_matches_engine_names_case_insensitively(engine):
     '''Engine selection tolerates the casing and padding differences across the shared schema.'''
     with patch('mupt.reactions.polymerizeit.make_pi.make_pi') as m_make_pi:
-        run_reactions(_config(engine))
+        prepare_reactions(_config(engine))
 
     assert m_make_pi.called
 
 
 @pytest.mark.parametrize('engine', ['reacter', 'REACTER'])
-def test_run_reactions_rejects_the_unimplemented_reacter_engine(engine):
+def test_prepare_reactions_rejects_the_unimplemented_reacter_engine(engine):
     '''REACTER is a recognized engine, so selecting it fails as unimplemented rather than unknown.'''
     with pytest.raises(NotImplementedError, match='AutoREACTER'):
-        run_reactions(_config(engine))
+        prepare_reactions(_config(engine))
 
 
-def test_run_reactions_rejects_an_unrecognized_engine():
+def test_prepare_reactions_rejects_an_unrecognized_engine():
     '''An engine outside the schema fails with a message naming the ones that are in it.'''
     with pytest.raises(ValueError, match="Unrecognized reaction engine 'lammps'"):
-        run_reactions(_config('lammps'))
+        prepare_reactions(_config('lammps'))
 
 
-def test_run_reactions_loads_the_config_from_a_file_path(minimal_config_file):
-    '''Given a path, run_reactions loads it and dispatches on what it finds.'''
+def test_prepare_reactions_loads_the_config_from_a_file_path(minimal_config_file):
+    '''Given a path, prepare_reactions loads it and dispatches on what it finds.'''
     with patch('mupt.reactions.polymerizeit.make_pi.make_pi') as m_make_pi:
-        run_reactions(str(minimal_config_file))
+        prepare_reactions(str(minimal_config_file))
 
     passed = m_make_pi.call_args.args[0]
     assert [monomer['name'] for monomer in passed['monomers']] == ['A', 'B']
@@ -105,14 +105,14 @@ def test_validate_config_accepts_a_complete_config():
     validate_config(_config())
 
 
-def test_run_reactions_validates_before_choosing_an_engine():
+def test_prepare_reactions_validates_before_choosing_an_engine():
     '''A structurally broken config is rejected without any engine being consulted.'''
     inputs = _config()
     del inputs['monomers']
 
     with patch('mupt.reactions.polymerizeit.make_pi.make_pi') as m_make_pi:
         with pytest.raises(ValueError, match="'monomers' must be a non-empty list"):
-            run_reactions(inputs)
+            prepare_reactions(inputs)
 
     assert not m_make_pi.called
 

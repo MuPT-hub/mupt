@@ -6,7 +6,7 @@ __email__ = 'salmanbinkashif@gmail.com'
 import yaml
 
 
-# All suported reaction engines are listed here, so that run_reactions can dispatch to the right one.
+# All supported reaction engines are listed here, so that prepare_reactions can dispatch to the right one.
 # SUPPORTED_ENGINES = MuPT can generate run-ready project directories for the chosen engine that users will run on their own.
 # PLANNED_ENGINES = Work is underway to support these engines, but MuPT does not yet generate run-ready project directories for them.
 SUPPORTED_ENGINES = ('polymerizeit',)
@@ -15,8 +15,8 @@ PLANNED_ENGINES = {
 }
 
 
-def run_reactions(inputs):
-    '''Run the reaction workflow named by a MuPT reactions config.
+def prepare_reactions(inputs):
+    '''Prepare run-ready project directories for the reaction engine a MuPT reactions config names.
 
     The config is common to every reaction engine; `reaction_engine['name']` selects which one runs.
 
@@ -51,7 +51,7 @@ def run_reactions(inputs):
 
     if engine == 'polymerizeit':
         # Imported here rather than at module scope so that dispatching to another engine, or
-        # rejecting an unknown one, does not pay for PolymerizeIt!'s RDKit-backed import chain.
+        # rejecting an unknown one, does not pay for PolymerizeIt!'s import chain.
         from mupt.reactions.polymerizeit.make_pi import make_pi
 
         return make_pi(inputs)
