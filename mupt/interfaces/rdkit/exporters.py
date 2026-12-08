@@ -1,396 +1,533 @@
 """Writers which convert the MuPT molecular representation out to RDKit Mols"""
 
-# TB TODO: update to work with cross sections
-from typing import Iterator, Optional
+from typing import Any, Generator, Hashable, Mapping, Optional, Sequence
+from collections import defaultdict
 import warnings
 
 import numpy as np
+from anytree import PreOrderIter
+from anytree.util import commonancestors
+from networkx import Graph, MultiGraph, connected_components
 
-from rdkit.Chem.rdchem import (
-    Atom,
-    Mol,
-    RWMol,
-    Conformer,
-    AtomPDBResidueInfo,
-)
+from rdkit.Chem.rdchem import Atom, BondType, Mol, RWMol, Conformer
 from rdkit.Geometry import Point3D
 
-from ...chemistry.rdkit.rdprops import RDPropType, assign_property_to_rdobj
-from ...chemistry.rdkit.labelling import RDMOL_NAME_WRITE_PROP
 from ... import TOOLKIT_NAME
-from ...geometry.arraytypes import Vector3
+from ...chemistry.core import BOND_ORDER_ATTR
+from ...chemistry.rdkit.rdprops import assign_property_to_rdobj
+from ...chemistry.rdkit.labelling import RDMOL_NAME_WRITE_PROP
 from ...chemistry.conversion import element_to_rdkit_atom
-from ...mupr.connection import Connector
-from ...mupr.primitives.primitives_legacy import PrimitiveLegacy, PrimitiveHandle
-from .strategies import (
-    AllAtomRDKitExportStrategy,
-    RDKitExportStrategy,
-    RDKitMolData,
+from ...geometry.arraytypes import Vector3
+
+from ...mupr.primitives.primitive import Primitive, LINKER_ATTR
+from ...mupr.primitives.root import RootPrimitive
+from ...mupr.primitives.simple.atomic import AtomicPrimitive
+from ...mupr.primitives.predicates import (
+    is_atom,
+    is_atomizable,
+    is_residue,
+    has_leaf_within_factory,
 )
+from ...mupr.connection.connectors import Connector
 
+from ...trees.subselect import primoprogenitors, NodePredicate
 
-def rdkit_atom_from_atomic_primitive(atomic_primitive: PrimitiveLegacy) -> Atom:
+## DEV: Questions in TODO.md
+
+# GG: bond orders are assumed to map to covalent bonds only (e.g. 1.0 <- SINGLE, 1.5 <- AROMATIC)
+# FLAG:REVIEW definitely can handle this cleaner
+BONDTYPE_FROM_ORDER: dict[float, BondType] = {
+    0.0 : BondType.UNSPECIFIED,
+    1.0 : BondType.SINGLE,
+    1.5 : BondType.AROMATIC,
+    2.0 : BondType.DOUBLE,
+    3.0 : BondType.TRIPLE,
+}
+
+# GG: atom props recording residue membership, for hierarchy reconstruction and downstream PDB export
+# should centralize
+RESIDUE_INDEX_PROP: str = "mupt_residue_index"  # 1-based, restarts in each Mol
+RESIDUE_LABEL_PROP: str = "mupt_residue_label"
+RESIDUE_NAME_PROP: str = "mupt_residue_name"  # only set if the residue's metadata has a "residue_name"
+
+## Converters
+def atomic_primitive_to_rdkit_atom(atomic_primitive: AtomicPrimitive) -> Atom:
     """Convert an atomic Primitive to an RDKit Atom"""
-    if not (atomic_primitive.is_atom and atomic_primitive.is_simple):
+    if not isinstance(atomic_primitive, AtomicPrimitive):
         raise ValueError("Cannot export non-atomic Primitive to RDKit Atom")
 
     # TODO: decide how (if at all) to handle aromaticity and stereo
+    # GG: aromaticity and stereo are not jobs for the atomic converter
+    # they are properties of atoms when in a molecule, should be handled
+    # during RDKit mol construction
     atom = element_to_rdkit_atom(atomic_primitive.element)
     for key, value in atomic_primitive.metadata.items():
         assign_property_to_rdobj(atom, key, value, preserve_type=True)
 
     return atom
 
+#region Helpers
+def _add_atom(
+    atom: AtomicPrimitive,
+    mol: RWMol,
+    conf: Conformer,
+    default_atom_position: Vector3,
+) -> int:
+    """Add an atomic Primitive to a writable Mol and Conformer, returning its index"""
+    # add atom
+    idx = mol.AddAtom(atomic_primitive_to_rdkit_atom(atom))
 
-# TB: supressing linter complexity (C901) warning for now,
-# but in the future this should be refactored to be more modular
-# and contain less branched business logic in one place
-def primitive_to_rdkit(  # noqa: C901
-    primitive: PrimitiveLegacy,
-    default_atom_position: Optional[Vector3] = None,
-) -> Mol:
-    ## JL DEV: This is the legacy flattened exporter. We recommend replacing downstream
-    ## workflows with primitive_to_rdkit_mols() and removing this path after reviewer
-    ## approval, rather than abstracting shared bond or metadata helpers around code
-    ## that is likely to be retired.
-    """
-    Convert a Primitive hierarchy to an RDKit Mol
+    # update conformer position
+    position = atom.shape.centroid if (atom.shape is not None) else default_atom_position
+    conf.SetAtomPosition(idx, Point3D(*map(float, position)))
 
-    Returns a single Mol instance, even is underlying Primitive
-    represents a collection of multiple disconnected molecules
+    return idx
 
+def _add_linker(
+    conn: Connector,
+    mol: RWMol,
+    conf: Conformer,
+    default_atom_position: Vector3,
+) -> int:
+    """Add a "*" linker atom for a Connector to a writable Mol and Conformer, returning its index"""
+    # add linker, carrying integer labels as atom map numbers
+    linker = Atom(0)
+    if isinstance(conn.label, int) and not isinstance(conn.label, bool):
+        linker.SetAtomMapNum(conn.label)
+    idx = mol.AddAtom(linker)
 
-    Will set spatial positions for each atom ("default_atom_position" if
-    not assigned per-atom) to a Conformer bound to the returned Mol
-    """
-    warnings.warn(
-        "To skip flattening step; use the role-aware "
-        "primitive_to_rdkit_mols() exporter instead.",
-        DeprecationWarning,
-        stacklevel=2,
-    )
-    if default_atom_position is None:
-        # DEV: opted to not make this a call to geometry.reference.origin() to decrease
-        # coupling and allow choice for differently-determined default down the line
-        default_atom_position = np.array([0.0, 0.0, 0.0], dtype=float)
-    if default_atom_position.shape != (3,):
-        raise ValueError("Default atom position must be a 3-dimensional vector")
+    # update conformer position
+    position = conn.linker.position if conn.has_bond_vector else default_atom_position
+    conf.SetAtomPosition(idx, Point3D(*map(float, position)))
 
-    # TODO: include provision (when no flattening is performed)
-    # to preserve atom order with Primitive handle indices
-    if not primitive.is_atomizable:
+    return idx
+
+def _add_bond(
+    mol: RWMol,
+    idx1: int,
+    idx2: int,
+    bondtype: BondType,
+    metadata: dict,
+) -> None:
+    """Add a bond (with metadata as props) to a writable Mol, flagging aromaticity"""
+    # add bond
+    mol.AddBond(idx1, idx2, order=bondtype)
+    bond = mol.GetBondBetweenAtoms(idx1, idx2)
+
+    # update atom info if aromatic
+    if bondtype == BondType.AROMATIC:
+        bond.SetIsAromatic(True)
+        mol.GetAtomWithIdx(idx1).SetIsAromatic(True)
+        mol.GetAtomWithIdx(idx2).SetIsAromatic(True)
+
+    for key, value in metadata.items():
+        assign_property_to_rdobj(bond, key, value, preserve_type=True)
+
+def _add_residue_info(
+    mol: RWMol,
+    idx: int,
+    residue: Primitive,
+    residue_idx: int,
+) -> None:
+    """Record which residue the atom (or linker) at a given index of a writable Mol belongs to"""
+    atom = mol.GetAtomWithIdx(idx)
+    assign_property_to_rdobj(atom, RESIDUE_INDEX_PROP, residue_idx, preserve_type=True)
+    assign_property_to_rdobj(atom, RESIDUE_LABEL_PROP, str(residue.label), preserve_type=True)
+
+    # GG: forwarded so the PDB step can follow the _pdb_resname priority without the Primitive
+    if "residue_name" in residue.metadata:
+        assign_property_to_rdobj(atom, RESIDUE_NAME_PROP, str(residue.metadata["residue_name"]), preserve_type=True)
+
+#region Conversion
+def _atomic_cross_section(
+    primitive: Primitive,
+    depth_first_order: bool,
+    include_linkers: bool,
+) -> Graph:
+    """Validate a Primitive for export and take its atomic cross-section"""
+    # validate
+    if not is_atomizable(primitive):
         raise ValueError("Cannot export Primitive with non-atomic parts to RDKit Mol")
-    # collapse hierarchy out-of-place to avoid mutating original
-    primitive = primitive.flattened()
 
-    ## DEV: modelled assembly in part by OpenFF RDKit TK wrapper
-    ## namely on RDKitToolkitWrapper._connection_table_to_rdkit()
+    # get atomistic cross section
+    xsec = primitive.cross_section(
+        predicate=is_atom,
+        depth_first=depth_first_order,
+        include_linkers=include_linkers,
+    )
 
-    # 0) prepare Primitive source and RDKit destination
+    # ensure not a multigraph
+    # GG: FLAG:REVIEW I believe any atomic MultiGraph 
+    # represents an invalid molecule, correct?
+    if xsec.is_multigraph():
+        raise ValueError("Atoms joined by more than one connection can't be exported as RDKit bonds")
+
+    return xsec
+
+def _atomic_graph_to_rdkit(
+    xsec: Graph,
+    nodes: Sequence[AtomicPrimitive | Connector],
+    residue_of: Mapping[AtomicPrimitive | Connector, Primitive],
+    default_atom_position: Vector3,
+    label: Optional[Hashable] = None,
+    metadata: Optional[dict[Hashable, Any]] = None,
+) -> Mol:
+    """
+    Build an RDKit Mol from the given nodes of an atomic cross-section
+
+    Nodes are added in the order given, which sets the atom indices of the Mol
+    `nodes` must be closed under bonding (e.g. the whole graph, or one connected
+    component), since every edge touching them is exported as a bond
+
+    Residues are indexed from 1 in the order they first appear among `nodes`
+    """
+    ## instantiate (linkers are nodes too, so the node count is the final atom count)
     mol = RWMol()
-    conf = Conformer(
-        primitive.num_children + primitive.functionality
-    )  # preallocate space for all atoms (including linkers)
-    atom_idx_map: dict[int, PrimitiveHandle] = {}
+    conf = Conformer(len(nodes))
+    idxs: dict[AtomicPrimitive | Connector, int] = {}
+    residue_idxs: dict[Primitive, int] = {}
 
-    # special case for atomic Primitives; easier to contract into hierarchy
-    # containing that single atom as child (less casework)
-    temp_prim: Optional[PrimitiveLegacy] = None
-    lone_atom_label: Optional[PrimitiveHandle] = None
-    if primitive.is_atom:
-        if primitive.parent is not None:
-            raise NotImplementedError(
-                "Export for unisolated atomic Primitives "
-                "(i.e. with pre-existing parents) is not supported"
+    ## 1) add atoms, linkers, and residue info
+    for node in nodes:
+        if xsec.nodes[node].get(LINKER_ATTR, False):
+            idxs[node] = _add_linker(
+                conn=node,
+                mol=mol,
+                conf=conf,
+                default_atom_position=default_atom_position,
             )
-        temp_prim = PrimitiveLegacy(label="temp")
-        lone_atom_label: PrimitiveHandle = temp_prim.attach_child(primitive)
-
-    # 1) insert atoms
-    for (
-        handle,
-        child_prim,
-    ) in (
-        primitive.children_by_handle.items()
-    ):  # at this point after flattening, all children should be atomic Primitives
-        assert child_prim.is_atom
-        child_prim.check_valence()
-
-        idx: int = mol.AddAtom(rdkit_atom_from_atomic_primitive(child_prim))
-        atom_idx_map[handle] = idx
-        conf.SetAtomPosition(
-            idx,
-            child_prim.shape.centroid
-            if (child_prim.shape is not None)
-            else default_atom_position[:],
-        )  # geometric centroid is defined for all BoundedShape subtypes
-
-    # 2) insert bonds
-    # 2a) bonds from internal connections
-    for conn_ref1, conn_ref2 in primitive.internal_connections:
-        atom_idx1: int = atom_idx_map[conn_ref1.primitive_handle]
-        conn1: Connector = primitive.fetch_connector_on_child(conn_ref1)
-
-        atom_idx2: int = atom_idx_map[conn_ref2.primitive_handle]
-        conn2: Connector = primitive.fetch_connector_on_child(conn_ref2)
-
-        # DEV: bondtypes must be compatible, so will take first for now
-        ## TODO: find less order-dependent way of accessing bondtype)
-        _new_num_bonds: int = mol.AddBond(atom_idx1, atom_idx2, order=conn1.bondtype)
-        bond_metadata: dict[str, RDPropType] = {
-            **conn1.metadata,
-            **conn2.metadata,
-        }
-        for bond_key, bond_value in bond_metadata.items():
-            assign_property_to_rdobj(
-                mol.GetBondBetweenAtoms(atom_idx1, atom_idx2),
-                bond_key,
-                bond_value,
-                preserve_type=True,
+        else:
+            idxs[node] = _add_atom(
+                atom=node,
+                mol=mol,
+                conf=conf,
+                default_atom_position=default_atom_position,
             )
 
-    # 2b) insert and bond linker atoms for each external Connector
-    ## TODO: generalize to work for atomic Primitives w/o external_connectors
-    for conn_ref in primitive.external_connectors.values():
-        linker_atom = Atom(0)
-        # TODO: transpose metadata from external Connector onto 0-number RDKit Atom
-        linker_idx: int = mol.AddAtom(linker_atom)
-        conn: Connector = primitive.fetch_connector_on_child(conn_ref)
-
-        mol.AddBond(
-            atom_idx_map[conn_ref.primitive_handle], linker_idx, order=conn.bondtype
+        residue = residue_of[node]
+        _add_residue_info(
+            mol=mol,
+            idx=idxs[node],
+            residue=residue,
+            residue_idx=residue_idxs.setdefault(residue, len(residue_idxs) + 1),
         )
-        conf.SetAtomPosition(
-            linker_idx, conn.linker.position
-        )  # TODO: decide whether unset position (e.g. as NANs) should be supported
-        ## NOTE: this "if" check not done in-line, as
-        ## conn.linker_position raises AttributeError is unset
-        # if conn.has_linker_position:
-        # conf.SetAtomPosition(linker_idx, conn.linker_position)
-        # else:
-        # conf.SetAtomPosition(linker_idx, default_atom_position[:])
 
-    # 3) transfer Primitive-level metadata
-    # (atom metadata should already be transferred)
-    assign_property_to_rdobj(
-        mol, "origin", TOOLKIT_NAME, preserve_type=True
-    )  # mark MuPT export for provenance
-    for key, value in primitive.metadata.items():
+    ## 2) add bonds
+    # GG: Graph object edges do not repeat (confirmed no MultiGraph upstream)
+    # N.B.: passing nodes restricts edges to those touching them; each edge is reported once
+    for node1, node2, bond_order in xsec.edges(nodes, data=BOND_ORDER_ATTR):
+        linker = next(
+            (node for node in (node1, node2) if xsec.nodes[node].get(LINKER_ATTR, False)),
+            None,
+        )
+        if linker is None:  # atom-atom: only the (lossy) bond order is known
+            bondtype, bond_metadata = BONDTYPE_FROM_ORDER[bond_order], {}
+        else:  # atom-linker: the Connector knows its exact bond type
+            bondtype, bond_metadata = linker.bondtype, linker.metadata
+
+        _add_bond(
+            mol=mol,
+            idx1=idxs[node1],
+            idx2=idxs[node2],
+            bondtype=bondtype,
+            metadata=bond_metadata,
+        )
+
+    ## 3) add geometry
+    mol.AddConformer(conf, assignId=True)
+
+    ## 4) add Mol-level data
+    assign_property_to_rdobj(mol, "origin", TOOLKIT_NAME, preserve_type=True)
+    for key, value in (metadata or {}).items():
         assign_property_to_rdobj(mol, key, value, preserve_type=True)
+    if label is not None:
+        mol.SetProp(RDMOL_NAME_WRITE_PROP, str(label))
 
-    # 4) cleanup
-    if not ((temp_prim is None) or (lone_atom_label is None)):
-        primitive.detach_child(lone_atom_label)
-    # DEV: return this index?
-    _conformer_idx: int = mol.AddConformer(conf, assignId=True)
-
-    mol = Mol(mol)  # freeze writable Mol before returning
-    if primitive.label is not None:
-        mol.SetProp(RDMOL_NAME_WRITE_PROP, primitive.label)
+    mol = mol.GetMol()
+    mol.UpdatePropertyCache(strict=False)  # exporter doesn't sanitize; left to the caller
 
     return mol
 
-
-# TB: these should be moved to a dedicated .pdb module, NOT live in RDKit core
-PDB_CHAIN_IDS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
-PDB_MAX_RESIDUE_NUMBER = 9999
-MUPT_RDKIT_ATOM_PROPS = (
-    "chain_id",
-    "residue_id",
-    "residue_name",
-    "mupt_segment_index",
-    "mupt_segment_label",
-    "mupt_residue_index",
-    "mupt_residue_label",
-    "mupt_particle_index",
-    "mupt_particle_label",
-)
-
-
-def _pdb_chain_and_resid(global_residue_idx: int) -> tuple[str, int]:
+#region Parentage
+def _deepest_owner(
+    atoms: Sequence[AtomicPrimitive],
+    primitive: Primitive,
+) -> Primitive:
     """
-    Return PDB-compatible surrogate chain/residue identifiers for export metadata.
-
-    These are not true MuPT segment/chain semantics. Exported segment records are
-    assigned sequentially as A:1 through A:9999, then B:1, and so on for
-    PDB/OpenFF-style metadata fields with limited chain/residue capacity. MuPT
-    provenance is preserved separately on atom props such as
-    mupt_segment_index and mupt_residue_index.
+    Deepest Primitive at or below `primitive` which contains all the given atoms
+    Falls back to `primitive` itself if no shared ancestor lies within it
     """
-    chain_idx, resid_offset = divmod(global_residue_idx, PDB_MAX_RESIDUE_NUMBER)
-    if chain_idx >= len(PDB_CHAIN_IDS):
-        raise ValueError(
-            "Role-aware RDKit export exceeded PDB chain/residue capacity "
-            f"({len(PDB_CHAIN_IDS) * PDB_MAX_RESIDUE_NUMBER} residues). "
-            "Use a topology format with larger identifier fields."
-        )
-    return PDB_CHAIN_IDS[chain_idx], resid_offset + 1
+    owners = [
+        ancestor
+        for ancestor in commonancestors(*atoms)
+        if (ancestor is primitive) or (primitive in ancestor.ancestors)
+    ]
+    return owners[-1] if owners else primitive
 
+## Residues
+def _default_residue_predicate_factory(primitive: Primitive) -> NodePredicate[Primitive]:
+    """
+    Create the default residue predicate for a Primitive hierarchy:
+    residue-tagged Primitives where present, elsewhere the highest Primitives with a direct leaf
 
-def _atom_pdb_name(atom: PrimitiveLegacy, atom_idx_in_residue: int) -> str:
-    """Return a PDB-width atom name from element and residue-local index."""
-    atom_name = f"{atom.element.symbol}{atom_idx_in_residue + 1}"
-    if len(atom.element.symbol) == 1:
-        return f" {atom_name:<3}"
-    return f"{atom_name:<4}"
+    Ancestors of residue-tagged Primitives are never selected, so they can't swallow them
+    A RootPrimitive groups whole molecules, so is never selected either
+    """
+    # GG: built once per export, so the ancestor check is one pass (not per-candidate)
+    blocked: set[Primitive] = {
+        ancestor
+        for prim in PreOrderIter(primitive)
+        if is_residue(prim)
+        for ancestor in prim.ancestors
+    }
+    has_direct_leaf = has_leaf_within_factory(1)
 
+    def default_residue_predicate(prim: Primitive) -> bool:
+        if isinstance(prim, RootPrimitive):
+            return False
+        return is_residue(prim) or ((prim not in blocked) and has_direct_leaf(prim))
 
-def _add_rdkit_atoms(
-    mol: RWMol,
-    conf: Conformer,
-    data: RDKitMolData,
-    segment_idx: int,
-    first_residue_idx: int,
-) -> None:
-    """Insert RDKit atoms, positions, and per-atom MuPT metadata."""
-    residue_atom_counts: dict[int, int] = {}
+    return default_residue_predicate
 
-    for atom_idx, atom_prim in enumerate(data.atoms):
-        rdkit_atom = rdkit_atom_from_atomic_primitive(atom_prim)
-        local_resid = data.atom_resids[atom_idx]
-        chain_id, resid = _pdb_chain_and_resid(first_residue_idx + local_resid - 1)
-        atom_idx_in_residue = residue_atom_counts.get(local_resid, 0)
-        residue_atom_counts[local_resid] = atom_idx_in_residue + 1
+def _residue_map(
+    primitive: Primitive,
+    xsec: Graph,
+    residue_predicate: Optional[NodePredicate[Primitive]] = None,
+) -> dict[AtomicPrimitive | Connector, Primitive]:
+    """
+    Map every node of an atomic cross-section to the residue which owns it
 
-        pdb_info = AtomPDBResidueInfo(
-            atomName=_atom_pdb_name(atom_prim, atom_idx_in_residue),
-            serialNumber=atom_idx + 1,
-            residueName=data.atom_resnames[atom_idx],
-            residueNumber=resid,
-            chainId=chain_id,
-            isHeteroAtom=True,
-        )
-        if data.atom_insertion_codes[atom_idx]:
-            pdb_info.SetInsertionCode(data.atom_insertion_codes[atom_idx])
-        rdkit_atom.SetMonomerInfo(pdb_info)
-        rdkit_atom.SetProp("residue_name", data.atom_resnames[atom_idx])
-        rdkit_atom.SetIntProp("residue_id", resid)
-        rdkit_atom.SetProp("chain_id", chain_id)
-        rdkit_atom.SetIntProp("mupt_segment_index", segment_idx)
-        rdkit_atom.SetProp("mupt_segment_label", str(data.segment.label))
-        rdkit_atom.SetIntProp("mupt_residue_index", local_resid)
-        rdkit_atom.SetProp("mupt_residue_label", data.atom_residue_labels[atom_idx])
-        rdkit_atom.SetIntProp("mupt_particle_index", atom_idx)
-        rdkit_atom.SetProp("mupt_particle_label", data.atom_particle_labels[atom_idx])
+    Residues are the first Primitives along each branch below `primitive` to satisfy
+    `residue_predicate` (the default residue predicate if None); any atom not under
+    such a Primitive becomes its own residue
+    """
+    ## 1) resolve default
+    if residue_predicate is None:
+        residue_predicate = _default_residue_predicate_factory(primitive)
 
-        idx = mol.AddAtom(rdkit_atom)
-        pos = data.atom_positions[atom_idx]
-        conf.SetAtomPosition(idx, Point3D(float(pos[0]), float(pos[1]), float(pos[2])))
+    ## 2) select residues; an atom not under any residue becomes its own residue
+    # N.B.: primoprogenitors never selects nested nodes, so each atom gets exactly one residue
+    residues = primoprogenitors(
+        primitive,
+        predicate=lambda prim: residue_predicate(prim) or is_atom(prim),
+        depth_first=True,
+    )
+    owner_of: dict[Primitive, Primitive] = {
+        prim: residue
+        for residue in residues
+        for prim in (residue, *residue.descendants)
+    }
 
+    ## 3) linkers belong to the residue of the atom which holds their Connector
+    return {
+        node: owner_of[node.holder if xsec.nodes[node].get(LINKER_ATTR, False) else node]
+        for node in xsec.nodes
+    }
 
-def _add_rdkit_bonds(mol: RWMol, data: RDKitMolData) -> None:
-    """Insert internal bonds and merged bond metadata."""
-    for (idx1, idx2), (parent, conn_refs) in zip(data.bonds, data.bond_refs):
-        conn1 = parent.fetch_connector_on_child(conn_refs[0])
-        conn2 = parent.fetch_connector_on_child(conn_refs[1])
-        mol.AddBond(idx1, idx2, order=conn1.bondtype)
-        bond = mol.GetBondBetweenAtoms(idx1, idx2)
-        bond_metadata: dict[str, RDPropType] = {
-            **conn1.metadata,
-            **conn2.metadata,
-        }
-        for bond_key, bond_value in bond_metadata.items():
-            assign_property_to_rdobj(bond, bond_key, bond_value, preserve_type=True)
+#region Main
+# GG: the appraoch here is to take the atomic cross section
+# then loop over the connected components of the graph
+# this can yeild a Mol for each molecule in the cross section
+# since edges in the cross section represent chemical bonds
 
-
-def _add_rdkit_linkers(mol: RWMol, conf: Conformer, data: RDKitMolData) -> None:
-    """Insert linker atoms and their bond metadata."""
-    for atom_idx, parent, conn_ref in data.linker_refs:
-        conn = parent.fetch_connector_on_child(conn_ref)
-        anchor_atom = mol.GetAtomWithIdx(atom_idx)
-        linker_idx = mol.AddAtom(Atom(0))
-        anchor_pdb_info = anchor_atom.GetPDBResidueInfo()
-        linker_atom = mol.GetAtomWithIdx(linker_idx)
-        if anchor_pdb_info is not None:
-            pdb_info = AtomPDBResidueInfo(
-                atomName=" *  ",
-                serialNumber=linker_idx + 1,
-                residueName=anchor_pdb_info.GetResidueName(),
-                residueNumber=anchor_pdb_info.GetResidueNumber(),
-                chainId=anchor_pdb_info.GetChainId(),
-                isHeteroAtom=True,
-            )
-            if anchor_pdb_info.GetInsertionCode():
-                pdb_info.SetInsertionCode(anchor_pdb_info.GetInsertionCode())
-            linker_atom.SetMonomerInfo(pdb_info)
-            linker_atom.SetProp("residue_name", anchor_atom.GetProp("residue_name"))
-            linker_atom.SetIntProp("residue_id", anchor_atom.GetIntProp("residue_id"))
-            linker_atom.SetProp("chain_id", anchor_atom.GetProp("chain_id"))
-        mol.AddBond(atom_idx, linker_idx, order=conn.bondtype)
-        conf.SetAtomPosition(
-            linker_idx,
-            Point3D(
-                float(conn.linker.position[0]),
-                float(conn.linker.position[1]),
-                float(conn.linker.position[2]),
-            ),
-        )
-        bond = mol.GetBondBetweenAtoms(atom_idx, linker_idx)
-        for bond_key, bond_value in conn.metadata.items():
-            assign_property_to_rdobj(bond, bond_key, bond_value, preserve_type=True)
-
-
-def _apply_rdkit_mol_metadata(
-    mol: RWMol, data: RDKitMolData, root_metadata: dict
-) -> None:
-    """Attach root and segment metadata to one RDKit Mol."""
-    assign_property_to_rdobj(mol, "origin", TOOLKIT_NAME, preserve_type=True)
-    if data.segment.label is not None:
-        mol.SetProp(RDMOL_NAME_WRITE_PROP, str(data.segment.label))
-    for key, value in root_metadata.items():
-        assign_property_to_rdobj(mol, key, value, preserve_type=True)
-    for key, value in data.segment.metadata.items():
-        assign_property_to_rdobj(mol, key, value, preserve_type=True)
-
-
-def _mol_from_rdkit_data(
-    data: RDKitMolData,
-    segment_idx: int,
-    first_residue_idx: int,
-    root_metadata: dict,
+# GG: here I provide both a simple function that does not split
+# for convience of a known molecule (e.g. something in the lexicon)
+# and a generator that does split to convert from root
+def primitive_to_rdkit(
+    primitive: Primitive,
+    depth_first_order: bool = True,
+    include_linkers: bool = True,
+    residue_predicate: Optional[NodePredicate[Primitive]] = None,
+    default_atom_position: Optional[Vector3] = None,
 ) -> Mol:
-    """Build an RDKit Mol from collected role-aware topology data."""
-    mol = RWMol()
-    conf = Conformer(len(data.atoms) + len(data.linker_refs))
-    _add_rdkit_atoms(mol, conf, data, segment_idx, first_residue_idx)
-    _add_rdkit_bonds(mol, data)
-    _add_rdkit_linkers(mol, conf, data)
-    _apply_rdkit_mol_metadata(mol, data, root_metadata)
+    """
+    Convert an atomizable Primitive hierarchy to a single RDKit Mol
 
-    mol.AddConformer(conf, assignId=True)
-    final_mol = Mol(mol)
-    final_mol.UpdatePropertyCache(strict=True)
-    return final_mol
+    Atoms and bonds are read from the atomic cross-section of the hierarchy.
+    If `include_linkers` is True, every Connector which does not lead to another
+    exported atom (i.e. free Connectors, or bonds out of the exported Primitive)
+    becomes a "*" linker atom, carrying the Connector's label as its atom map
+    number if that label is an int
 
+    Each atom records its residue as the atom props "mupt_residue_index" (from 1)
+    and "mupt_residue_label" (and "mupt_residue_name", if the residue's metadata
+    has a "residue_name"); linkers record the residue of the atom they hang off
+
+    N.B.: molecules are NOT separated; if the hierarchy contains several
+    disconnected molecules, they are all returned as fragments of ONE Mol,
+    carrying the label and metadata of `primitive`
+    Use `primitive_to_rdkit_mols` to get one Mol per molecule
+
+    Parameters
+    ----------
+    primitive : Primitive
+        The Primitive to export; must have only atomic leaves
+    depth_first_order : bool, default True
+        Whether atoms are indexed in depth-first (hierarchy) order (if `True`)
+        rather than breadth-first order (if `False`)
+        Depth-first order keeps the atoms of each residue contiguous
+    include_linkers : bool, default True
+        Whether free and outward Connectors are exported as "*" linker atoms
+    residue_predicate : NodePredicate, optional
+        Selects residues as the first Primitive along each branch to satisfy it;
+        atoms not under any selected Primitive become their own residue
+        If None, residue-tagged Primitives are used where present, and elsewhere
+        the highest Primitives (other than a RootPrimitive) with a direct atomic child
+    default_atom_position : Vector3, optional
+        Position given to atoms (and linkers) without geometry; the origin if None
+
+    Returns
+    -------
+    mol : Mol
+        The (unsanitized) RDKit Mol
+    """
+    # handle default position
+    if default_atom_position is None:
+        default_atom_position = np.zeros(3, dtype=float)
+
+    # get cross section of atoms
+    xsec = _atomic_cross_section(
+        primitive,
+        depth_first_order=depth_first_order,
+        include_linkers=include_linkers,
+    )
+
+    # get residue map
+    residue_of = _residue_map(
+        primitive,
+        xsec=xsec,
+        residue_predicate=residue_predicate,
+    )
+
+    # warn if more than one molecule
+    # N.B.: `raise Warning` would abort the export; warnings.warn only reports it
+    if len([mol for mol in connected_components(xsec)]) > 1:
+        warnings.warn(
+            'The primitive contains > 1 molecule, use `primitive_to_rdkit_mols` instead to generate a Mol per-molecule'
+        )
+
+    # convert cross section -> rdkit
+    return _atomic_graph_to_rdkit(
+        xsec,
+        nodes=list(xsec.nodes),
+        residue_of=residue_of,
+        default_atom_position=default_atom_position,
+        label=primitive.label,
+        metadata=primitive.metadata,
+    )
 
 def primitive_to_rdkit_mols(
-    primitive: PrimitiveLegacy,
-    resname_map: dict[str, str],
+    primitive: Primitive,
+    depth_first_order: bool = True,
+    include_linkers: bool = True,
+    residue_predicate: Optional[NodePredicate[Primitive]] = None,
     default_atom_position: Optional[Vector3] = None,
-    strategy: Optional[RDKitExportStrategy] = None,
-) -> Iterator[Mol]:
+) -> Generator[Mol, None, None]:
     """
-    Yield one RDKit Mol per segment from a role-annotated Primitive hierarchy.
+    Convert an atomizable Primitive hierarchy to one RDKit Mol per molecule
 
-    The strategy performs topology validation as part of iteration. For the
-    default all-atom strategy, ``iter_mol_data()`` first builds the shared
-    SAAMR role topology index and raises if the hierarchy cannot be exported.
-    This keeps the exporter on the same EAFP path as other MuPT interfaces and
-    avoids a separate preflight traversal.
+    Molecules are the connected components of the atomic cross-section, i.e.
+    they are defined by bonds rather than by the hierarchy. Each Mol carries the
+    label and metadata of the deepest Primitive which contains all of its atoms
+
+    Mols are yielded in the order their first atom appears in the cross-section,
+    and atoms within each Mol keep their cross-section order
+
+    Each atom records its residue as the atom props "mupt_residue_index" (from 1
+    within each Mol) and "mupt_residue_label" (and "mupt_residue_name", if the
+    residue's metadata has a "residue_name"); linkers record the residue of the
+    atom they hang off
+
+    Parameters
+    ----------
+    primitive : Primitive
+        The Primitive to export; must have only atomic leaves
+    depth_first_order : bool, default True
+        Whether atoms are indexed in depth-first (hierarchy) order (if `True`)
+        rather than breadth-first order (if `False`)
+        Depth-first order keeps the atoms of each residue contiguous
+    include_linkers : bool, default True
+        Whether free and outward Connectors are exported as "*" linker atoms
+    residue_predicate : NodePredicate, optional
+        Selects residues as the first Primitive along each branch to satisfy it;
+        atoms not under any selected Primitive become their own residue
+        If None, residue-tagged Primitives are used where present, and elsewhere
+        the highest Primitives (other than a RootPrimitive) with a direct atomic child;
+        any molecule which such a default residue would span falls back to being one residue
+    default_atom_position : Vector3, optional
+        Position given to atoms (and linkers) without geometry; the origin if None
+
+    Yields
+    ------
+    mol : Mol
+        The (unsanitized) RDKit Mol of one molecule
+
+    Raises
+    ------
+    ValueError
+        If a residue selected by an explicit `residue_predicate` spans more than one molecule
     """
-    if strategy is None:
-        strategy = AllAtomRDKitExportStrategy(
-            default_atom_position=default_atom_position
-        )
+    # handle default position
+    if default_atom_position is None:
+        default_atom_position = np.zeros(3, dtype=float)
 
-    first_residue_idx = 0
-    for segment_idx, data in enumerate(
-        strategy.iter_mol_data(primitive, resname_map=resname_map)
-    ):
-        yield _mol_from_rdkit_data(
-            data,
-            segment_idx,
-            first_residue_idx,
-            root_metadata=primitive.metadata,
+    # get cross section
+    xsec = _atomic_cross_section(
+        primitive,
+        depth_first_order=depth_first_order,
+        include_linkers=include_linkers,
+    )
+
+    ## 1) find molecules (connected components) and the Primitive owning each
+    # N.B.: components are unordered sets
+    # sort needed to restore cross-section order
+    # GG: I am assuming the atom order is important
+    # down the line for PDB etc.
+    node_pos: dict[AtomicPrimitive | Connector, int] = {
+        node: i for i, node in enumerate(xsec.nodes)
+    }
+    mols_nodes: list[list[AtomicPrimitive | Connector]] = [
+        sorted(component, key=node_pos.__getitem__)
+        for component in connected_components(xsec)
+    ]
+    mol_owners: list[Primitive] = [
+        _deepest_owner(
+            [node for node in nodes if not xsec.nodes[node].get(LINKER_ATTR, False)],
+            primitive,
         )
-        first_residue_idx += max(data.atom_resids, default=0)
+        for nodes in mols_nodes
+    ]
+
+    ## 2) assign residues, finding any which span more than one molecule
+    residue_of = _residue_map(primitive, xsec, residue_predicate)
+    mol_idxs_of_residue: dict[Primitive, set[int]] = defaultdict(set)
+    for mol_idx, nodes in enumerate(mols_nodes):
+        for node in nodes:
+            mol_idxs_of_residue[residue_of[node]].add(mol_idx)
+    split_residues: list[Primitive] = [
+        residue
+        for residue, mol_idxs in mol_idxs_of_residue.items()
+        if len(mol_idxs) > 1
+    ]
+
+    ## 3) handle residues which span molecules
+    # N.B.: checked before the first yield, so no Mols are produced from an invalid selection
+    if split_residues and (residue_predicate is not None):
+        raise ValueError(
+            f"Residues {[residue.label for residue in split_residues]} each span more than one molecule; "
+            "choose a residue_predicate which selects Primitives within single molecules"
+        )
+    # GG: the default instead falls back to one residue per molecule, only for the molecules affected
+    for mol_idx in set().union(*(mol_idxs_of_residue[residue] for residue in split_residues)):
+        residue_of.update(dict.fromkeys(mols_nodes[mol_idx], mol_owners[mol_idx]))
+
+    ## 4) convert each molecule
+    for nodes, owner in zip(mols_nodes, mol_owners):
+        yield _atomic_graph_to_rdkit(
+            xsec,
+            nodes=nodes,
+            residue_of=residue_of,
+            default_atom_position=default_atom_position,
+            label=owner.label,
+            metadata=owner.metadata,
+        )

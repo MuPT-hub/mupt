@@ -123,7 +123,7 @@ def primitive_from_rdkit_component(
     mol_primitive : CompositePrimitive
         The created Primitive object
     """
-    ## Compile Atmic sub-Primitives
+    ## Compile Atomic sub-Primitives
     non_linker_idxs: list[int] = []  # important that this be ordered, i.e. not a set
     linker_idxs: set[int] = set()  # need to keep track for linker removal pre-hierarchy
     atomic_primitives: dict[int, AtomicPrimitive] = dict()
