@@ -297,6 +297,7 @@ def test_connector_lock() -> None:
 def test_connector_unlock() -> None:
     """Test that unlocking a Connector actually unlocks it"""
     connector = Connector()
+    connector.lock()
     connector.unlock()
 
     assert not connector.is_locked
