@@ -303,9 +303,13 @@ def test_connector_unlock() -> None:
     assert not connector.is_locked
 
 
-def test_connector_toggle_lock() -> None:
+@pytest.mark.parametrize("start_locked", (False, True))
+def test_connector_toggle_lock(start_locked: bool) -> None:
     """Test that toggling a Connectors lock actually inverts it lock status"""
     connector = Connector()
+    if start_locked:
+        connector.lock()
+
     lock_status_init = connector.is_locked
     connector.toggle_lock()
 
