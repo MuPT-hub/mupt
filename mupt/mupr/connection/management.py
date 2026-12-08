@@ -72,6 +72,8 @@ class ConnectorManager(Protocol):
         """
         return len(self.connectors_free)
 
+    num_connectors_free = functionality  # alias for disambiguation
+
     # DEV: well-defined even for non-atomic systems,
     # Primitives since Connectors store BondType info
     @property
