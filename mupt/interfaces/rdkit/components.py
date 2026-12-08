@@ -186,7 +186,7 @@ def connector_between_rdatoms(
         (i.e. can make use of those fields in determination of the label)
 
     The anchor_factory and linker_factory callables should only
-    define how the markers of eachAttachmentPoint are defined.
+    define how the markers of each AttachmentPoint are defined.
     Positions of each point will be set later if conformer information is available
 
     Returns
