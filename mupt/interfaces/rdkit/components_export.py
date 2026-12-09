@@ -1,0 +1,279 @@
+"""
+Utilities for recasting MuPT core objects (e.g. atomic Primitives, Connectors,
+and chemical graphs) as RDKit objects
+
+Export counterpart to `components`, which recasts RDKit objects as MuPT core objects
+"""
+
+from typing import AbstractSet, Any, Callable, Hashable, Mapping, Optional, Sequence
+
+import numpy as np
+from networkx import Graph
+
+from rdkit.Chem.rdchem import Atom, BondType, Mol, RWMol, Conformer
+from rdkit.Geometry import Point3D
+
+from ... import TOOLKIT_NAME
+from ...chemistry.core import BOND_TYPE_ATTR
+from ...chemistry.rdkit.rdprops import assign_property_to_rdobj
+from ...chemistry.rdkit.labelling import RDMOL_NAME_WRITE_PROP
+from ...chemistry.conversion import element_to_rdkit_atom
+from ...geometry.arraytypes import Vector3
+
+from ...mupr.primitives.primitive import Primitive
+from ...mupr.primitives.simple.atomic import AtomicPrimitive
+from ...mupr.connection.connectors import Connector
+
+from .._shared.linkers import linkers_by_anchor
+
+type MapNumberFactory = Callable[[AbstractSet[Hashable]], Optional[int]]
+
+
+#region Atom props
+# GG: atom props recording residue membership, for hierarchy reconstruction and downstream PDB export
+RESIDUE_INDEX_PROP: str = "mupt_residue_index"  # 1-based, restarts in each Mol
+RESIDUE_LABEL_PROP: str = "mupt_residue_label"
+RESIDUE_NAME_PROP: str = "mupt_residue_name"  # only set if the residue's metadata has a "residue_name"
+
+# MuPT atom props written by the exporter, e.g. for writers which must carry them explicitly (SDF)
+MUPT_RDKIT_ATOM_PROPS: tuple[str, ...] = (
+    RESIDUE_INDEX_PROP,
+    RESIDUE_LABEL_PROP,
+    RESIDUE_NAME_PROP,
+)
+
+def assign_residue_props(
+    rdatom: Atom,
+    residue: Primitive,
+    residue_idx: int,
+) -> None:
+    """Record on an RDKit Atom (or linker) which residue it belongs to"""
+    assign_property_to_rdobj(rdatom, RESIDUE_INDEX_PROP, residue_idx, preserve_type=True)
+    assign_property_to_rdobj(rdatom, RESIDUE_LABEL_PROP, str(residue.label), preserve_type=True)
+
+    # GG: forwarded so the PDB step can follow the _pdb_resname priority without the Primitive
+    if "residue_name" in residue.metadata:
+        assign_property_to_rdobj(rdatom, RESIDUE_NAME_PROP, str(residue.metadata["residue_name"]), preserve_type=True)
+
+#region Defaults
+def DEFAULT_MAP_NUMBER_FACTORY(markers: AbstractSet[Hashable]) -> Optional[int]:
+    """
+    Default implementation for recovering an atom map number from a set of markers;
+    inverse of `components.DEFAULT_ATTACHABLES_FACTORY` (e.g. {1} <-> [*:1])
+
+    A map number can only hold one marker, so returns None if there are several
+    (or the one marker is not a positive int; 0 means "unmapped" in RDKit)
+    """
+    if len(markers) != 1:
+        return None
+
+    (marker,) = markers
+    if isinstance(marker, int) and not isinstance(marker, bool) and (marker > 0):
+        return marker
+
+    return None
+
+#region Converters
+def atomic_primitive_to_rdkit_atom(atomic_primitive: AtomicPrimitive) -> Atom:
+    """Convert an atomic Primitive to an RDKit Atom"""
+    if not isinstance(atomic_primitive, AtomicPrimitive):
+        raise ValueError("Cannot export non-atomic Primitive to RDKit Atom")
+
+    # TODO: decide how (if at all) to handle aromaticity and stereo
+    # GG: FLAG:REVIEW aromaticity and stereo are not jobs for the atomic converter
+    # they are properties of atoms when in a molecule, should be handled
+    # during RDKit mol construction
+    atom = element_to_rdkit_atom(atomic_primitive.element)
+    for key, value in atomic_primitive.metadata.items():
+        assign_property_to_rdobj(atom, key, value, preserve_type=True)
+
+    return atom
+
+def connector_to_rdkit_linker(
+    conn: Connector,
+    map_number_factory: MapNumberFactory = DEFAULT_MAP_NUMBER_FACTORY,
+) -> Atom:
+    """
+    Convert a Connector to a "*" linker RDKit Atom, standing in
+    for whatever the Connector bonds (or would bond) to
+
+    The linker carries an atom map number from the Connector's linker markers
+    """
+    # GG: markers (not labels) set what a Connector can bond to, and are where the
+    # importer stores linker map numbers (e.g. [*:1] -> conn.linker.markers == {1})
+    linker = Atom(0)
+    if (map_num := map_number_factory(conn.linker.markers)) is not None:
+        linker.SetAtomMapNum(map_num)
+
+    return linker
+
+def atom_position_for_rdkit(atom: AtomicPrimitive, default_position: Vector3) -> Point3D:
+    """Position of an atomic Primitive for an RDKit Conformer; its centroid, if it has a shape"""
+    position = atom.shape.centroid if (atom.shape is not None) else default_position
+
+    return Point3D(*map(float, position))
+
+def linker_position_for_rdkit(conn: Connector, default_position: Vector3) -> Point3D:
+    """Position of a Connector's "*" linker for an RDKit Conformer; its linker point, if it has a bond vector"""
+    # GG: FLAG:REVIEW should it default to holder position?
+    position = conn.linker.position if conn.has_bond_vector else default_position
+
+    return Point3D(*map(float, position))
+
+#region Assembly helpers
+def _add_rdkit_atom(
+    mol: RWMol,
+    conf: Conformer,
+    rdatom: Atom,
+    position: Point3D,
+) -> int:
+    """Add an RDKit Atom to a writable Mol, and its position to a Conformer, returning its index"""
+    idx = mol.AddAtom(rdatom)
+    conf.SetAtomPosition(idx, position)
+
+    return idx
+
+def _add_bond(
+    mol: RWMol,
+    idx1: int,
+    idx2: int,
+    bondtype: BondType,
+    metadata: dict,
+) -> None:
+    """Add a bond (with metadata as props) to a writable Mol, flagging aromaticity"""
+    # add bond
+    mol.AddBond(idx1, idx2, order=bondtype)
+    bond = mol.GetBondBetweenAtoms(idx1, idx2)
+
+    # update atom info if aromatic
+    # N.B.: needs both end atoms, hence done here rather than in a per-object converter
+    if bondtype == BondType.AROMATIC:
+        bond.SetIsAromatic(True)
+        mol.GetAtomWithIdx(idx1).SetIsAromatic(True)
+        mol.GetAtomWithIdx(idx2).SetIsAromatic(True)
+
+    for key, value in metadata.items():
+        assign_property_to_rdobj(bond, key, value, preserve_type=True)
+
+#region Graph conversion
+def chemical_graph_to_rdkit(
+    graph: Graph,
+    atoms: Sequence[AtomicPrimitive],
+    residue_of: Mapping[AtomicPrimitive, Primitive],
+    include_linkers: bool = True,
+    default_atom_position: Optional[Vector3] = None,
+    label: Optional[Hashable] = None,
+    metadata: Optional[dict[Hashable, Any]] = None,
+) -> Mol:
+    """
+    Build an RDKit Mol from the given atoms of an atomic cross-section graph;
+    export counterpart to `components.chemical_graph_from_rdkit`
+
+    Atoms are added in the order given, each followed directly by its linkers
+    (if `include_linkers` is True), which sets the atom indices of the Mol.
+    `atoms` must be closed under bonding (e.g. the whole graph, or one connected
+    component), since every edge touching them is exported as a bond
+
+    Parameters
+    ----------
+    graph : Graph
+        An atomic cross-section graph, whose edges carry RDKit BondTypes under BOND_TYPE_ATTR
+    atoms : Sequence[AtomicPrimitive]
+        The nodes of `graph` to export, in the order they should be indexed
+    residue_of : Mapping[AtomicPrimitive, Primitive]
+        The residue owning each atom, e.g. from `residue_map`; residues are indexed
+        from 1 in the order they first appear among `atoms`, and linkers belong to
+        the residue of their anchor atom
+    include_linkers : bool, default True
+        Whether Connectors which don't lead to another atom of `graph`
+        are exported as "*" linker atoms
+    default_atom_position : Vector3, optional
+        Position given to atoms (and linkers) without geometry; the origin if None
+    label : Hashable, optional
+        Name given to the Mol, if any
+    metadata : dict, optional
+        Mol-level props to assign
+
+    Returns
+    -------
+    mol : Mol
+        The (unsanitized) RDKit Mol
+    """
+    # handle default position
+    if default_atom_position is None:
+        default_atom_position = np.zeros(3, dtype=float)
+
+    # find linkers among the given atoms
+    # N.B.: since `atoms` is closed under bonding, the subgraph has the same
+    # external Connectors on its atoms as the full graph
+    linkers_of = linkers_by_anchor(graph.subgraph(atoms)) if include_linkers else {}
+
+    ## instantiate
+    mol = RWMol()
+    conf = Conformer(len(atoms) + sum(len(linkers_of.get(atom, ())) for atom in atoms))
+    idxs: dict[AtomicPrimitive, int] = {}
+    residue_idxs: dict[Primitive, int] = {}
+
+    ## 1) add atoms, each followed by its linkers, with residue info
+    # N.B.: linkers directly after their anchor stay within the anchor's residue,
+    # so the contiguous atom order keeps every residue contiguous
+    for atom in atoms:
+        residue = residue_of[atom]
+        residue_idx = residue_idxs.setdefault(residue, len(residue_idxs) + 1)
+
+        # add atom, with residue info
+        idxs[atom] = _add_rdkit_atom(
+            mol=mol,
+            conf=conf,
+            rdatom=atomic_primitive_to_rdkit_atom(atom),
+            position=atom_position_for_rdkit(atom, default_atom_position),
+        )
+        assign_residue_props(mol.GetAtomWithIdx(idxs[atom]), residue, residue_idx)
+
+        if include_linkers:
+            for conn in linkers_of.get(atom, ()):
+                # add linker, with residue info
+                linker_idx = _add_rdkit_atom(
+                    mol=mol,
+                    conf=conf,
+                    rdatom=connector_to_rdkit_linker(conn),
+                    position=linker_position_for_rdkit(conn, default_atom_position),
+                )
+                assign_residue_props(mol.GetAtomWithIdx(linker_idx), residue, residue_idx)
+
+                # linkers are not in the graph,
+                # so their bonds must be added here
+                _add_bond(
+                    mol=mol,
+                    idx1=idxs[atom],
+                    idx2=linker_idx,
+                    bondtype=conn.bondtype,
+                    metadata=conn.metadata,
+                )
+
+    ## 2) add atom-atom bonds
+    # GG: Graph object edges do not repeat (confirmed no MultiGraph upstream)
+    # so nothing is silently overridden
+    for atom1, atom2, bondtype in graph.edges(atoms, data=BOND_TYPE_ATTR):
+        _add_bond(
+            mol=mol,
+            idx1=idxs[atom1],
+            idx2=idxs[atom2],
+            bondtype=bondtype,
+            metadata={},  # N.B.: the cross-section only records the bond type
+        )
+
+    ## 3) add geometry
+    mol.AddConformer(conf, assignId=True)
+
+    ## 4) add Mol-level data
+    assign_property_to_rdobj(mol, "origin", TOOLKIT_NAME, preserve_type=True)
+    for key, value in (metadata or {}).items():
+        assign_property_to_rdobj(mol, key, value, preserve_type=True)
+    if label is not None:
+        mol.SetProp(RDMOL_NAME_WRITE_PROP, str(label))
+
+    mol = mol.GetMol()
+    mol.UpdatePropertyCache(strict=False)  # exporter doesn't sanitize; left to the caller
+
+    return mol

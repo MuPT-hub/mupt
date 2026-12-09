@@ -19,8 +19,13 @@ def bond(prim1: SimplePrimitive, prim2: SimplePrimitive, bondtype: BondType = Bo
     prim2.add_connector(conn2)
 
 def port(prim: SimplePrimitive, label: int, bondtype: BondType = BondType.SINGLE) -> None:
-    """Give a leaf a free (unbonded) Connector"""
-    prim.add_connector(Connector(bondtype=bondtype, label=label))
+    """
+    Give a leaf a free (unbonded) Connector, with `label` as both its label
+    and its linker marker (as the RDKit importer would for "[*:<label>]")
+    """
+    conn = Connector(bondtype=bondtype, label=label)
+    conn.linker.markers.add(label)
+    prim.add_connector(conn)
 
 def leaves(*labels: str) -> tuple[SimplePrimitive, ...]:
     """Make one leaf per label"""

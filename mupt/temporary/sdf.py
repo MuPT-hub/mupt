@@ -35,7 +35,8 @@ from ..geometry.arraytypes import Vector3
 from ..geometry.shapes import PointCloud
 
 from ..interfaces.rdkit.components import attachment_with_idx_and_symbol
-from ..interfaces.rdkit.exporters import MUPT_RDKIT_ATOM_PROPS, primitive_to_rdkit_mols
+from ..interfaces.rdkit.components_export import MUPT_RDKIT_ATOM_PROPS
+from ..interfaces.rdkit.exporters import primitive_to_rdkit_mols
 from ..interfaces.rdkit.strategies import RDKitExportStrategy
 
 from ..mutils.filepaths.pathutils import asstrpath

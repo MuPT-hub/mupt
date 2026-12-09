@@ -13,6 +13,16 @@ from .components import (
     connector_from_rdkit_atoms as connector_from_rdkit_atoms,
     connector_pair_from_rdkit_bond as connector_pair_from_rdkit_bond,
 )
+from .components_export import (
+    DEFAULT_MAP_NUMBER_FACTORY as DEFAULT_MAP_NUMBER_FACTORY,
+    MUPT_RDKIT_ATOM_PROPS as MUPT_RDKIT_ATOM_PROPS,
+    atomic_primitive_to_rdkit_atom as atomic_primitive_to_rdkit_atom,
+    connector_to_rdkit_linker as connector_to_rdkit_linker,
+    atom_position_for_rdkit as atom_position_for_rdkit,
+    linker_position_for_rdkit as linker_position_for_rdkit,
+    assign_residue_props as assign_residue_props,
+    chemical_graph_to_rdkit as chemical_graph_to_rdkit,
+)
 from .importers import primitive_from_rdkit as primitive_from_rdkit
 from .exporters import (
     primitive_to_rdkit as primitive_to_rdkit,
