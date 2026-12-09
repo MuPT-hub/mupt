@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from ...chemistry.core import BOND_ORDER
 from ...mupr.embedding import ConnectorReference
 from ...mupr.primitives.primitives_legacy import PrimitiveLegacy
-from ...mupr.primitives.roles import PrimitiveRole, role_value_of  # GG: FLAG/PATCH
+from ...mupr.primitives.roles import PrimitiveRole
 
 
 @dataclass
@@ -47,8 +47,7 @@ def build_saamr_role_topology_index(  # noqa: C901
     grouping nodes may appear between canonical SAAMR roles, but SEGMENT and
     RESIDUE roles cannot nest within the same role.
     """
-    # GG: FLAG/PATCH roles are str values on Primitive, but PrimitiveRole members on PrimitiveLegacy
-    if role_value_of(root) != PrimitiveRole.UNIVERSE.value:
+    if root.role != PrimitiveRole.UNIVERSE:
         raise ValueError(
             "Root Primitive must have role=PrimitiveRole.UNIVERSE. "
             "Assign roles via assign_SAAMR_roles() or set them manually."
@@ -65,7 +64,7 @@ def build_saamr_role_topology_index(  # noqa: C901
         current_residue: PrimitiveLegacy | None,
     ) -> None:
         """Extract segment info from a particular Primitive"""
-        role = PrimitiveRole.from_str(role_value_of(node))  # GG: FLAG/PATCH as PrimitiveRole, for both
+        role = node.role
 
         if role == PrimitiveRole.SEGMENT:
             if current_segment is not None:
@@ -95,9 +94,7 @@ def build_saamr_role_topology_index(  # noqa: C901
         elif role == PrimitiveRole.PARTICLE and not node.is_leaf:
             raise ValueError("PARTICLE-role Primitives must be leaves.")
 
-        # GG: FLAG/PATCH only PrimitiveLegacy owns internal_connections; Primitive bonds come
-        # from cross_section, so bond_nodes (and the bond owner check) are legacy-only
-        if getattr(node, "internal_connections", None):
+        if node.internal_connections:
             if current_segment is None:
                 raise ValueError(
                     "SAAMR role-aware export does not support internal connections "
@@ -124,7 +121,7 @@ def build_saamr_role_topology_index(  # noqa: C901
                 )
             if role != PrimitiveRole.PARTICLE:
                 raise ValueError("All leaves must have role=PrimitiveRole.PARTICLE.")
-            if getattr(node, "element", None) is None:  # GG: FLAG/PATCH non-atomic Primitive leaves have no element
+            if node.element is None:
                 raise ValueError(
                     f"Leaf Primitive '{node}' has role=PARTICLE "
                     "but no element assigned. "
