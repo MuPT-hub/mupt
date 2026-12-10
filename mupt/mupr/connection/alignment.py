@@ -28,18 +28,12 @@ class ConnectorAntialignmentStrategy(ABC):
 
     # Dihedral angles
     ## Preconditions
-    def _precondition_dihedral_antiparallel(
+    def _precondition_dihedral_planes_defined(
         self,
         align_connector: Connector,
         to_connector: Connector,
-        alignment_tolerance: float = 1e-6,
     ) -> None:
-        """
-        Precondition to ensure necessary conditions are met for
-        Connector dihedral operations are well-defined, viz:
-        * Both Connectors have a dihedral plane defined
-        * The two Connectors are mutually antialigned
-        """
+        """Check that both connectors have dihedral planes explicitly defined"""
         if not (
             align_connector.has_dihedral_orientation
             and to_connector.has_dihedral_orientation
@@ -49,16 +43,48 @@ class ConnectorAntialignmentStrategy(ABC):
                 "Connectors with undefined dihedral planes"
             )
 
-        # essential bond vectors be antialigned for dihedral assignment to make sense
-        # any dihedral angle assignment should only move the subspace orthogonal to
-        # the span of the two bond vectors, i.e. the dihedral rotation transformations
-        # have eigenvectors parallel to the bond vector(s) with eigenvalue 1.0
+    def _precondition_antiparallel(
+        self,
+        align_connector: Connector,
+        to_connector: Connector,
+        alignment_tolerance: float = 1e-6,
+    ) -> None:
+        """
+        Check that the bond_vector of align_connector points
+        at the anchor of to_connector, and vice versa
+
+        Ensures both bond vectors have a one-dimensional span in R3 and are
+        oriented along that span to face one another, both to  respect the
+        dihedral angle sign convention and to preserve antialignment
+        """
         if not align_connector.is_antiparallel(
             to_connector, within=alignment_tolerance
         ):
             raise ConnectorAntialignmentError(
                 "Cannot modify dihedral angle between non-antialigned Connectors"
             )
+
+    def _precondition_dihedral(
+        self,
+        align_connector: Connector,
+        to_connector: Connector,
+        alignment_tolerance: float = 1e-6,
+    ) -> None:
+        """
+        Precondition to ensure necessary conditions are met for
+        Connector dihedral operations are well-defined, viz:
+        * Both Connectors have a dihedral plane defined
+        * The two Connectors are mutually antiparallel
+        """
+        self._precondition_dihedral_planes_defined(
+            align_connector=align_connector,
+            to_connector=to_connector,
+        )
+        self._precondition_antiparallel(
+            align_connector=align_connector,
+            to_connector=to_connector,
+            alignment_tolerance=alignment_tolerance,
+        )
 
     ## Calculation of rigid transformations
     def dihedral_taring_transform(
@@ -74,7 +100,7 @@ class ConnectorAntialignmentStrategy(ABC):
         are mutually antiantialigned a priori
         """
         if not suppress_precondition:
-            self._precondition_dihedral_antiparallel(
+            self._precondition_dihedral(
                 align_connector, to_connector, alignment_tolerance=alignment_tolerance
             )
 
@@ -101,7 +127,7 @@ class ConnectorAntialignmentStrategy(ABC):
         FROM the normal of to_connector TO the normal of align_connector
         """
         if not suppress_precondition:
-            self._precondition_dihedral_antiparallel(
+            self._precondition_dihedral(
                 align_connector, to_connector, alignment_tolerance=alignment_tolerance
             )
 
@@ -128,7 +154,7 @@ class ConnectorAntialignmentStrategy(ABC):
         FROM the normal of to_connector TO the normal of align_connector
         """
         # DEV: ALWAYS validate dihedral preconditions, suppress on sub-operations
-        self._precondition_dihedral_antiparallel(
+        self._precondition_dihedral(
             align_connector, to_connector, alignment_tolerance=alignment_tolerance
         )
 

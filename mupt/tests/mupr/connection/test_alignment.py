@@ -289,7 +289,7 @@ def test_dihedral_guard_missing_dihedral_planes(
         ConnectorAntialignmentError,
         match="undefined dihedral planes",
     ):
-        antialign_strategy._precondition_dihedral_antiparallel(conn_a, conn_b)
+        antialign_strategy._precondition_dihedral(conn_a, conn_b)
 
 
 @pytest.mark.parametrize(
@@ -319,7 +319,7 @@ def test_dihedral_guard_non_antialigned(
         ConnectorAntialignmentError,
         match="non-antialigned Connectors",
     ):
-        antialign_strategy._precondition_dihedral_antiparallel(conn_a, conn_b)
+        antialign_strategy._precondition_dihedral(conn_a, conn_b)
 
 
 @pytest.mark.parametrize(
