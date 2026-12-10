@@ -108,24 +108,23 @@ class ConnectorManagerFrozen(ConnectorManager):
     _connectors_bound: tuple[Connector, ...]
     _connectors_by_addr: MappingProxyType[ConnectorAddress, Connector]
 
-    def __new__(
-        cls,
+    def __init__(
+        self,
         *connectors: Connector,
         # TODO: provide optimization short-circuit to allow
         # making use of known free/bound designations
         connectors_free: Optional[Iterable[Connector]] = None,
         connectors_bound: Optional[Iterable[Connector]] = None,
-    ) -> "ConnectorManagerFrozen":
+    ) -> None:
         """Pre-compute connector properties prior to ConnectorManager creation"""
-        obj = super(ConnectorManagerFrozen, cls).__new__(cls)
-        obj._connectors_by_addr = MappingProxyType({
+        self._connectors_by_addr = MappingProxyType({
             connector.address: connector for connector in connectors
         })
-        obj._connectors_all = tuple(obj._connectors_by_addr.values())
+        self._connectors_all = tuple(self._connectors_by_addr.values())
 
         connectors_free_accum: list[Connector] = []
         connectors_bound_accum: list[Connector] = []
-        for connector in obj._connectors_all:
+        for connector in self._connectors_all:
             # TB DEV: lock here is not secure as yet,
             # since one could manually unlock after init
             connector.lock()  # ensure not mutations allowed subsequently
@@ -133,10 +132,8 @@ class ConnectorManagerFrozen(ConnectorManager):
                 connectors_bound_accum.append(connector)
             else:
                 connectors_free_accum.append(connector)
-        obj._connectors_free = tuple(connectors_free_accum)
-        obj._connectors_bound = tuple(connectors_bound_accum)
-
-        return obj
+        self._connectors_free = tuple(connectors_free_accum)
+        self._connectors_bound = tuple(connectors_bound_accum)
 
     @property
     def connectors_by_addr(self) -> Mapping[ConnectorAddress, Connector]:
