@@ -55,9 +55,9 @@ def test_partition_and_lookup(manager_cls, n_free, n_pairs):
     free, bound = make_connectors(n_free, n_pairs)
     mgr = manager_cls(*free, *bound)
 
-    assert mgr.connectors == tuple(free + bound)
-    assert mgr.connectors_free == tuple(free)
-    assert mgr.connectors_bound == tuple(bound)
+    assert mgr.connectors == frozenset(free + bound)
+    assert mgr.connectors_free == frozenset(free)
+    assert mgr.connectors_bound == frozenset(bound)
     assert mgr.functionality == n_free
     assert list(mgr.connectors_by_addr) == [c.address for c in free + bound]
     assert all(mgr.connector(c.address) is c for c in free + bound)
@@ -104,7 +104,7 @@ def test_frozen_manager_counts_repeated_connector_once() -> None:
     manager = ConnectorManagerFrozen(connector, connector)
 
     assert (manager.functionality, manager.valence) == (1, 1)
-    assert manager.connectors == (connector,)
+    assert manager.connectors == frozenset((connector,))
     assert manager.connector(connector.address) is connector
 
 
@@ -131,9 +131,9 @@ def test_mutable_add_remove(label, expected, via_init, key):
         mgr.add_connector(c, label=label)
 
     assert c.label == expected
-    assert mgr.connectors == (c,) and mgr.functionality == 1
+    assert mgr.connectors == frozenset((c,)) and mgr.functionality == 1
     assert mgr.remove_connector(key(c)) is c
-    assert mgr.connectors == () and mgr.functionality == 0
+    assert mgr.connectors == frozenset() and mgr.functionality == 0
     with pytest.raises(KeyError):
         mgr.remove_connector(c)
 
@@ -141,10 +141,15 @@ def test_mutable_add_remove(label, expected, via_init, key):
 def test_mutable_partition_tracks_rebinding():
     (a, b), _ = make_connectors(2)
     mgr = ConnectorManagerMutable(a, b)
-    assert mgr.connectors_free == (a, b) and mgr.connectors_bound == ()
+    assert (
+        mgr.connectors_free == frozenset((a, b)) and mgr.connectors_bound == frozenset()
+    )
 
     a.neighbor = b
-    assert mgr.connectors_free == () and mgr.connectors_bound == (a, b)
+    assert mgr.connectors_free == frozenset() and mgr.connectors_bound == frozenset((
+        a,
+        b,
+    ))
 
     del a.neighbor
-    assert mgr.connectors_free == (a, b) and mgr.functionality == 2
+    assert mgr.connectors_free == frozenset((a, b)) and mgr.functionality == 2

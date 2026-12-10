@@ -103,9 +103,9 @@ class HoldsConnectors(Protocol):
 class ConnectorManagerFrozen(ConnectorManager):
     """ConnectorManager which does not permit mutation to connectivity after creation"""
 
-    _connectors_all: tuple[Connector, ...]
-    _connectors_free: tuple[Connector, ...]
-    _connectors_bound: tuple[Connector, ...]
+    _connectors_all: frozenset[Connector]
+    _connectors_free: frozenset[Connector]
+    _connectors_bound: frozenset[Connector]
     _connectors_by_addr: MappingProxyType[ConnectorAddress, Connector]
 
     def __init__(
@@ -120,7 +120,7 @@ class ConnectorManagerFrozen(ConnectorManager):
         self._connectors_by_addr = MappingProxyType({
             connector.address: connector for connector in connectors
         })
-        self._connectors_all = tuple(self._connectors_by_addr.values())
+        self._connectors_all = frozenset(self._connectors_by_addr.values())
 
         connectors_free_accum: list[Connector] = []
         connectors_bound_accum: list[Connector] = []
@@ -132,8 +132,8 @@ class ConnectorManagerFrozen(ConnectorManager):
                 connectors_bound_accum.append(connector)
             else:
                 connectors_free_accum.append(connector)
-        self._connectors_free = tuple(connectors_free_accum)
-        self._connectors_bound = tuple(connectors_bound_accum)
+        self._connectors_free = frozenset(connectors_free_accum)
+        self._connectors_bound = frozenset(connectors_bound_accum)
 
     @property
     def connectors_by_addr(self) -> Mapping[ConnectorAddress, Connector]:
@@ -144,17 +144,17 @@ class ConnectorManagerFrozen(ConnectorManager):
         return self._connectors_by_addr
 
     @property
-    def connectors(self) -> tuple[Connector, ...]:
+    def connectors(self) -> frozenset[Connector]:
         """All Connectors (either free or bound) managed here"""
         return self._connectors_all
 
     @property
-    def connectors_free(self) -> tuple[Connector, ...]:
+    def connectors_free(self) -> frozenset[Connector]:
         """Connectors whose have not yet been assigned a neighbor"""
         return self._connectors_free
 
     @property
-    def connectors_bound(self) -> tuple[Connector, ...]:
+    def connectors_bound(self) -> frozenset[Connector]:
         """
         Connectors (originating from children as they must) which are
         bound and whose neighbor is also a child of this Composite
@@ -217,22 +217,22 @@ class ConnectorManagerMutable(ConnectorManager):
         )
 
     @property
-    def connectors(self) -> tuple[Connector, ...]:
+    def connectors(self) -> frozenset[Connector]:
         """All Connectors (either free or bound) managed here"""
-        return tuple(self.connectors_by_addr.values())
+        return frozenset(self.connectors_by_addr.values())
 
     # DEV: opting for linear search each time (rather than dynamically-updating list)
     # since Connectors might change neighbors during bond linking
     @property
-    def connectors_free(self) -> tuple[Connector, ...]:
+    def connectors_free(self) -> frozenset[Connector]:
         """Managed Connectors which DO NOT have an assigned neighbor"""
-        return tuple(
+        return frozenset(
             connector for connector in self.connectors if not connector.has_neighbor
         )
 
     @property
-    def connectors_bound(self) -> tuple[Connector, ...]:
+    def connectors_bound(self) -> frozenset[Connector]:
         """Managed Connectors which DO have an assigned neighbor"""
-        return tuple(
+        return frozenset(
             connector for connector in self.connectors if connector.has_neighbor
         )
