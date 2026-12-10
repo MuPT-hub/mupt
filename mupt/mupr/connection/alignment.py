@@ -93,7 +93,6 @@ class ConnectorDihedralRotator:
         self,
         align_connector: Connector,
         to_connector: Connector,
-        alignment_tolerance: float = 1e-6,
         suppress_precondition: bool = False,
     ) -> RigidTransform:
         """
@@ -117,7 +116,6 @@ class ConnectorDihedralRotator:
         align_connector: Connector,
         to_connector: Connector,
         dihedral_angle_increment_rad: float = 0.0,
-        alignment_tolerance: float = 1e-6,
         suppress_precondition: bool = False,
     ) -> RigidTransform:
         """
@@ -143,7 +141,6 @@ class ConnectorDihedralRotator:
         align_connector: Connector,
         to_connector: Connector,
         dihedral_angle_rad: float = 0.0,
-        alignment_tolerance: float = 1e-6,
     ) -> RigidTransform:
         """
         Transformation which rotates align_connector about its bond vector so the
@@ -157,7 +154,6 @@ class ConnectorDihedralRotator:
         dihedral_tare_transform: RigidTransform = self.dihedral_taring_transform(
             align_connector,
             to_connector,
-            alignment_tolerance=alignment_tolerance,
             suppress_precondition=True,  # checked just prior
         )
         dihedral_increment_transform: RigidTransform = (
@@ -165,7 +161,6 @@ class ConnectorDihedralRotator:
                 align_connector,
                 to_connector,
                 dihedral_angle_rad,
-                alignment_tolerance=alignment_tolerance,
                 suppress_precondition=True,  # checked just prior
             )
         )
@@ -178,7 +173,6 @@ class ConnectorDihedralRotator:
         align_connector: Connector,
         to_connector: Connector,
         dihedral_angle_rad: float = 0.0,
-        alignment_tolerance: float = 1e-6,
     ) -> None:
         """
         Set the dihedral angle between this Connector and
@@ -193,7 +187,6 @@ class ConnectorDihedralRotator:
                 align_connector=align_connector,
                 to_connector=to_connector,
                 dihedral_angle_rad=dihedral_angle_rad,
-                alignment_tolerance=alignment_tolerance,
             )
         )
 
@@ -202,7 +195,6 @@ class ConnectorDihedralRotator:
         align_connector: Connector,
         to_connector: Connector,
         dihedral_angle_increment_rad: float = 0.0,
-        alignment_tolerance: float = 1e-6,
     ) -> None:
         """
         Set the dihedral angle between this Connector and
@@ -217,7 +209,6 @@ class ConnectorDihedralRotator:
                 align_connector=align_connector,
                 to_connector=to_connector,
                 dihedral_angle_increment_rad=dihedral_angle_increment_rad,
-                alignment_tolerance=alignment_tolerance,
             )
         )
 
@@ -443,7 +434,6 @@ class ConnectorAntialignmentStrategy(ABC):
                         align_connector,
                         to_connector,
                         dihedral_angle_rad=dihedral_angle_rad,
-                        alignment_tolerance=alignment_tolerance,
                     )
                 # if rolling back, append dihedral transform to
                 # alignment transform without actually applying it
@@ -453,7 +443,6 @@ class ConnectorAntialignmentStrategy(ABC):
                             align_connector=align_connector,
                             to_connector=to_connector,
                             dihedral_angle_rad=dihedral_angle_rad,
-                            alignment_tolerance=alignment_tolerance,
                         )
                     )
 
