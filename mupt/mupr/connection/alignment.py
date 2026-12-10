@@ -28,7 +28,7 @@ class ConnectorAntialignmentStrategy(ABC):
 
     # Dihedral angles
     ## Preconditions
-    def _precondition_dihedral_antialign(
+    def _precondition_dihedral_antiparallel(
         self,
         align_connector: Connector,
         to_connector: Connector,
@@ -53,7 +53,9 @@ class ConnectorAntialignmentStrategy(ABC):
         # any dihedral angle assignment should only move the subspace orthogonal to
         # the span of the two bond vectors, i.e. the dihedral rotation transformations
         # have eigenvectors parallel to the bond vector(s) with eigenvalue 1.0
-        if not align_connector.is_antialigned(to_connector, within=alignment_tolerance):
+        if not align_connector.is_antiparallel(
+            to_connector, within=alignment_tolerance
+        ):
             raise ConnectorAntialignmentError(
                 "Cannot modify dihedral angle between non-antialigned Connectors"
             )
@@ -72,7 +74,7 @@ class ConnectorAntialignmentStrategy(ABC):
         are mutually antiantialigned a priori
         """
         if not suppress_precondition:
-            self._precondition_dihedral_antialign(
+            self._precondition_dihedral_antiparallel(
                 align_connector, to_connector, alignment_tolerance=alignment_tolerance
             )
 
@@ -99,7 +101,7 @@ class ConnectorAntialignmentStrategy(ABC):
         FROM the normal of to_connector TO the normal of align_connector
         """
         if not suppress_precondition:
-            self._precondition_dihedral_antialign(
+            self._precondition_dihedral_antiparallel(
                 align_connector, to_connector, alignment_tolerance=alignment_tolerance
             )
 
@@ -126,7 +128,7 @@ class ConnectorAntialignmentStrategy(ABC):
         FROM the normal of to_connector TO the normal of align_connector
         """
         # DEV: ALWAYS validate dihedral preconditions, suppress on sub-operations
-        self._precondition_dihedral_antialign(
+        self._precondition_dihedral_antiparallel(
             align_connector, to_connector, alignment_tolerance=alignment_tolerance
         )
 
