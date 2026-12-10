@@ -438,6 +438,19 @@ class ConnectorAntialignmentStrategy(ABC):
         # TB: may be more robust to do the "reverse" antalignment first (i.e. match
         # to_connector to align_connector). Skipping to avoid downstream breaks for now
         if defer_transform:
+            ## make transformed copies of either Connector
+            align_connector_moved: Connector = align_connector.copy()
+            to_connector_moved: Connector = to_connector.copy()
+            self.antialign_mutually(
+                align_connector=align_connector_moved,
+                to_connector=to_connector_moved,
+                defer_transform=False,
+                match_bond_length=match_bond_length,
+                dihedral_angle_rad=None,  # to be applied later, if applicable
+                alignment_tolerance=alignment_tolerance,
+            )
+
+            ## calculate transforms, with appropriate Connectors as targets
             align_connector_transform: RigidTransform = self.antialign_one_sided(
                 align_connector,
                 to_connector=to_connector,
@@ -445,18 +458,9 @@ class ConnectorAntialignmentStrategy(ABC):
                 defer_transform=True,
             )
 
-            # simulate transform over copy to give to_connector something to work with
-            aligned_connector: Connector = align_connector.copy()
-            self.antialign_one_sided(
-                aligned_connector,
-                to_connector=to_connector,
-                tailor_bond_length=match_bond_length,
-                defer_transform=False,
-            )
-
             to_connector_transform: RigidTransform = self.antialign_one_sided(
                 to_connector,
-                to_connector=aligned_connector,
+                to_connector=align_connector_moved,  # N.B.: target is the MOVED copy
                 tailor_bond_length=match_bond_length,
                 defer_transform=True,
             )
@@ -465,8 +469,9 @@ class ConnectorAntialignmentStrategy(ABC):
                 dihedral_rotator = ConnectorDihedralRotator(alignment_tolerance)
                 dihedral_transform: RigidTransform = (
                     dihedral_rotator.dihedral_assignment_transform(
-                        align_connector=align_connector,
-                        to_connector=to_connector,
+                        # use both moved version to ensure antiparallel check if passed
+                        align_connector=align_connector_moved,
+                        to_connector=to_connector_moved,
                         dihedral_angle_rad=dihedral_angle_rad,
                     )
                 )
@@ -476,27 +481,28 @@ class ConnectorAntialignmentStrategy(ABC):
                 )
 
             return align_connector_transform, to_connector_transform
-        else:  # not strictly necessary else, but nice to be explicit
-            self.antialign_one_sided(
-                align_connector,
-                to_connector=to_connector,
-                tailor_bond_length=match_bond_length,
-                defer_transform=False,
-            )
-            self.antialign_one_sided(
-                to_connector,
-                to_connector=align_connector,
-                tailor_bond_length=match_bond_length,
-                defer_transform=False,
-            )
 
-            if dihedral_angle_rad is not None:
-                dihedral_rotator = ConnectorDihedralRotator(alignment_tolerance)
-                dihedral_rotator.assign_dihedral(
-                    align_connector=align_connector,
-                    to_connector=to_connector,
-                    dihedral_angle_rad=dihedral_angle_rad,
-                )
+        # implicit else + None return
+        self.antialign_one_sided(
+            align_connector,
+            to_connector=to_connector,
+            tailor_bond_length=match_bond_length,
+            defer_transform=False,
+        )
+        self.antialign_one_sided(
+            to_connector,
+            to_connector=align_connector,
+            tailor_bond_length=match_bond_length,
+            defer_transform=False,
+        )
+
+        if dihedral_angle_rad is not None:
+            dihedral_rotator = ConnectorDihedralRotator(alignment_tolerance)
+            dihedral_rotator.assign_dihedral(
+                align_connector=align_connector,
+                to_connector=to_connector,
+                dihedral_angle_rad=dihedral_angle_rad,
+            )
 
     # TODO: also add antialigned_mutually? TB - unclear if/when this is necessary
 
