@@ -3,7 +3,7 @@ Interfaces between the hierarchical MuPT
 molecular representation and RDKit Mol objects
 """
 
-from .components import (
+from .components_in import (
     DEFAULT_ATOM_LABELLER as DEFAULT_ATOM_LABELLER,
     DEFAULT_CONNECTOR_LABELLER as DEFAULT_CONNECTOR_LABELLER,
     DEFAULT_ATTACHABLES_FACTORY as DEFAULT_ATTACHABLES_FACTORY,
@@ -12,21 +12,28 @@ from .components import (
     atom_radius_from_rdkit as atom_radius_from_rdkit,
     connector_from_rdkit_atoms as connector_from_rdkit_atoms,
     connector_pair_from_rdkit_bond as connector_pair_from_rdkit_bond,
+    residue_info_from_rdkit as residue_info_from_rdkit,
 )
-from .components_export import (
+from .components_out import (
     DEFAULT_MAP_NUMBER_FACTORY as DEFAULT_MAP_NUMBER_FACTORY,
     MUPT_RDKIT_ATOM_PROPS as MUPT_RDKIT_ATOM_PROPS,
     atomic_primitive_to_rdkit_atom as atomic_primitive_to_rdkit_atom,
     connector_to_rdkit_linker as connector_to_rdkit_linker,
     atom_position_for_rdkit as atom_position_for_rdkit,
     linker_position_for_rdkit as linker_position_for_rdkit,
-    assign_residue_props as assign_residue_props,
+    pdb_padded_atom_name as pdb_padded_atom_name,
+    residue_info_to_rdkit as residue_info_to_rdkit,
     chemical_graph_to_rdkit as chemical_graph_to_rdkit,
 )
-from .importers import primitive_from_rdkit as primitive_from_rdkit
+from .importers import (
+    primitive_from_rdkit as primitive_from_rdkit,
+    saamr_primitive_from_rdkit as saamr_primitive_from_rdkit,
+)
 from .exporters import (
     primitive_to_rdkit as primitive_to_rdkit,
     primitive_to_rdkit_mols as primitive_to_rdkit_mols,
+    saamr_primitive_to_rdkit as saamr_primitive_to_rdkit,
+    saamr_primitive_to_rdkit_mols as saamr_primitive_to_rdkit_mols,
 )
 from .strategies import (
     RDKitExportStrategy as RDKitExportStrategy,

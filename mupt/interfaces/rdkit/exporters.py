@@ -1,9 +1,10 @@
 """Writers which convert the MuPT molecular representation out to RDKit Mols"""
 
-from typing import Generator, Optional
+from typing import Generator, Iterator, Optional, Sequence
 import warnings
 
-from networkx import Graph, number_connected_components
+from anytree.util import commonancestors
+from networkx import Graph, connected_components, number_connected_components
 
 from rdkit.Chem.rdchem import Mol
 
@@ -11,17 +12,18 @@ from ...geometry.arraytypes import Vector3
 
 from ...mupr.primitives.primitive import Primitive
 from ...mupr.primitives.predicates import is_atom, is_atomizable
+from ...mupr.primitives.simple.atomic import AtomicPrimitive
 
-from ...trees.subselect import NodePredicate
-
-from .._shared.residues import (
-    residue_map,
-    contiguous_order,
-    ordered_components,
-    molecule_owner,
-    split_residues,
+from .._shared.saamr import (
+    ResidueInfo,
+    atom_names_of,
+    saamr_residue_records,
 )
-from .components_export import chemical_graph_to_rdkit
+from .components_out import (
+    AtomAnnotator,
+    chemical_graph_to_rdkit,
+    residue_info_to_rdkit,
+)
 
 #region Conversion
 def _atomic_cross_section(primitive: Primitive) -> Graph:
@@ -41,7 +43,31 @@ def _atomic_cross_section(primitive: Primitive) -> Graph:
 
     return xsec
 
-#region Main
+def _molecules(xsec: Graph, primitive: Primitive) -> list[list[Primitive]]:
+    """
+    Molecules (connected components) of a cross-section of a Primitive (e.g. its atomic cross-section),
+    with the nodes of each in hierarchy (pre-order) order, and the molecules ordered by their first node
+    """
+    # N.B.: pre-order visits each subtree in one unbroken run, so the nodes
+    # under any one Primitive (e.g. a residue) stay contiguous within their molecule
+    rank = {node: idx for idx, node in enumerate(primitive.search_hierarchy_by(lambda prim: prim in xsec))}
+    molecules = [sorted(atom_set, key=rank.__getitem__) for atom_set in connected_components(xsec)]
+
+    return sorted(molecules, key=lambda atoms: rank[atoms[0]])
+
+def _molecule_owner(atoms: Sequence[Primitive], primitive: Primitive) -> Primitive:
+    """
+    Deepest Primitive at or below `primitive` which contains all the given atoms
+    Falls back to `primitive` itself if no shared ancestor lies within it
+    """
+    owners = [
+        ancestor
+            for ancestor in commonancestors(*atoms)
+                if (ancestor is primitive) or (primitive in ancestor.ancestors)
+    ]
+    return owners[-1] if owners else primitive
+
+#region Plain export
 # GG: the appraoch here is to take the atomic cross section
 # then loop over the connected components of the graph
 # this can yeild a Mol for each molecule in the cross section
@@ -50,10 +76,12 @@ def _atomic_cross_section(primitive: Primitive) -> Graph:
 # GG: here I provide both a simple function that does not split
 # for convience of a known molecule (e.g. something in the lexicon)
 # and a generator that does split to convert from root
+
+# GG: the plain exporter writes no residue info; 
+# the SAAMR exporter below handles that
 def primitive_to_rdkit(
     primitive: Primitive,
     include_linkers: bool = True,
-    residue_predicate: Optional[NodePredicate[Primitive]] = None,
     default_atom_position: Optional[Vector3] = None,
 ) -> Mol:
     """
@@ -66,11 +94,9 @@ def primitive_to_rdkit(
     Connector's linker marker as its atom map number if it has exactly one
     marker there, and that marker is a positive int
 
-    Atoms are indexed in hierarchy (depth-first) order, which keeps the atoms of
-    each residue contiguous. Each atom records its residue as the atom props
-    "mupt_residue_index" (from 1) and "mupt_residue_label" (and "mupt_residue_name",
-    if the residue's metadata has a "residue_name"); linkers record the residue
-    of the atom they hang off
+    Atoms are indexed in hierarchy (depth-first) order, which keeps the atoms
+    under any one Primitive contiguous. No residue info is written; use
+    `saamr_primitive_to_rdkit` for SAAMR hierarchies whose residues should be kept
 
     N.B.: molecules are NOT separated; if the hierarchy contains several
     disconnected molecules, they are all returned as fragments of ONE Mol,
@@ -83,11 +109,6 @@ def primitive_to_rdkit(
         The Primitive to export; must have only atomic leaves
     include_linkers : bool, default True
         Whether free and outward Connectors are exported as "*" linker atoms
-    residue_predicate : NodePredicate, optional
-        Selects residues as the first Primitive along each branch to satisfy it;
-        atoms not under any selected Primitive become their own residue
-        If None, residue-tagged Primitives are used where present, and elsewhere
-        the highest Primitives (other than a RootPrimitive) with a direct atomic child
     default_atom_position : Vector3, optional
         Position given to atoms (and linkers) without geometry; the origin if None
 
@@ -96,9 +117,8 @@ def primitive_to_rdkit(
     mol : Mol
         The (unsanitized) RDKit Mol
     """
-    ## 1) atomic cross section and residues
+    ## 1) atomic cross section
     xsec = _atomic_cross_section(primitive)
-    residue_of = residue_map(primitive, xsec, residue_predicate)
 
     # warn if more than one molecule
     # N.B.: `raise Warning` would abort the export; warnings.warn only reports it
@@ -107,15 +127,10 @@ def primitive_to_rdkit(
             'The primitive contains > 1 molecule, use `primitive_to_rdkit_mols` instead to generate a Mol per-molecule'
         )
 
-    ## 2) order atoms so each residue is contiguous
-    rank = contiguous_order(xsec, primitive)
-    atoms = sorted(xsec.nodes, key=rank.__getitem__)
-
-    ## 3) convert cross section -> rdkit
+    ## 2) convert cross section -> rdkit, with atoms in hierarchy order
     return chemical_graph_to_rdkit(
         xsec,
-        atoms=atoms,
-        residue_of=residue_of,
+        atoms=primitive.search_hierarchy_by(is_atom),
         include_linkers=include_linkers,
         default_atom_position=default_atom_position,
         label=primitive.label,
@@ -125,7 +140,6 @@ def primitive_to_rdkit(
 def primitive_to_rdkit_mols(
     primitive: Primitive,
     include_linkers: bool = True,
-    residue_predicate: Optional[NodePredicate[Primitive]] = None,
     default_atom_position: Optional[Vector3] = None,
 ) -> Generator[Mol, None, None]:
     """
@@ -135,16 +149,12 @@ def primitive_to_rdkit_mols(
     they are defined by bonds rather than by the hierarchy. Each Mol carries the
     label and metadata of the deepest Primitive which contains all of its atoms
 
-    Atoms are indexed in hierarchy (depth-first) order, which keeps the atoms of
-    each residue contiguous, and Mols are yielded in the order of their first atom.
-    If `include_linkers` is True, every Connector which does not lead to another
-    exported atom becomes a "*" linker atom directly after the atom holding it,
-    carrying its linker marker as an atom map number (as in `primitive_to_rdkit`)
-
-    Each atom records its residue as the atom props "mupt_residue_index" (from 1
-    within each Mol) and "mupt_residue_label" (and "mupt_residue_name", if the
-    residue's metadata has a "residue_name"); linkers record the residue of the
-    atom they hang off
+    Atoms are indexed in hierarchy (depth-first) order, and Mols are yielded in
+    the order of their first atom. If `include_linkers` is True, every Connector
+    which does not lead to another exported atom becomes a "*" linker atom directly
+    after the atom holding it, carrying its linker marker as an atom map number
+    (as in `primitive_to_rdkit`). No residue info is written; use
+    `saamr_primitive_to_rdkit_mols` for SAAMR hierarchies whose residues should be kept
 
     Parameters
     ----------
@@ -152,12 +162,6 @@ def primitive_to_rdkit_mols(
         The Primitive to export; must have only atomic leaves
     include_linkers : bool, default True
         Whether free and outward Connectors are exported as "*" linker atoms
-    residue_predicate : NodePredicate, optional
-        Selects residues as the first Primitive along each branch to satisfy it;
-        atoms not under any selected Primitive become their own residue
-        If None, residue-tagged Primitives are used where present, and elsewhere
-        the highest Primitives (other than a RootPrimitive) with a direct atomic child;
-        any molecule which such a default residue would span falls back to being one residue
     default_atom_position : Vector3, optional
         Position given to atoms (and linkers) without geometry; the origin if None
 
@@ -165,42 +169,175 @@ def primitive_to_rdkit_mols(
     ------
     mol : Mol
         The (unsanitized) RDKit Mol of one molecule
-
-    Raises
-    ------
-    ValueError
-        If a residue selected by an explicit `residue_predicate` spans more than one molecule
     """
     ## 1) atomic cross section
     xsec = _atomic_cross_section(primitive)
 
-    ## 2) find molecules (connected components), ordered so each residue is contiguous,
-    # and the Primitive owning each
-    rank = contiguous_order(xsec, primitive)
-    mols_atoms = ordered_components(xsec, rank)
-    mol_owners = [molecule_owner(atoms, primitive) for atoms in mols_atoms]
-
-    ## 3) assign residues, handling any which span more than one molecule
-    # N.B.: checked before the first yield, so no Mols are produced from an invalid selection
-    residue_of = residue_map(primitive, xsec, residue_predicate)
-    split = split_residues(mols_atoms, residue_of)
-    if split and (residue_predicate is not None):
-        raise ValueError(
-            f"Residues {[residue.label for residue in split]} each span more than one molecule; "
-            "choose a residue_predicate which selects Primitives within single molecules"
-        )
-    # GG: the default instead falls back to one residue per molecule, only for the molecules affected
-    for mol_idx in set().union(*split.values()):
-        residue_of.update(dict.fromkeys(mols_atoms[mol_idx], mol_owners[mol_idx]))
-
-    ## 4) convert each molecule
-    for atoms, owner in zip(mols_atoms, mol_owners):
+    ## 2) convert each molecule (connected component), labelled by the Primitive owning it
+    for atoms in _molecules(xsec, primitive):
+        owner = _molecule_owner(atoms, primitive)
         yield chemical_graph_to_rdkit(
             xsec,
             atoms=atoms,
-            residue_of=residue_of,
             include_linkers=include_linkers,
             default_atom_position=default_atom_position,
             label=owner.label,
             metadata=owner.metadata,
         )
+
+#region SAAMR export
+def _saamr_segment_atoms(
+    universe: Primitive,
+) -> tuple[Graph, list[tuple[Primitive, list[AtomicPrimitive]]], AtomAnnotator]:
+    """
+    Validate a SAAMR-like hierarchy for export, and lay out its atoms by segment
+
+    Returns
+    -------
+    xsec : Graph
+        The atomic cross-section of the hierarchy
+    segment_atoms : list[tuple[Primitive, list[AtomicPrimitive]]]
+        Each segment, with its atoms in residue order (so each residue's atoms are contiguous)
+    atom_annotator : AtomAnnotator
+        Writes the residue info of each atom (and linker, as its anchor's residue) as RDKit PDB residue info
+    """
+    ## 1) validate, and gather residue records
+    # N.B.: done here (not lazily during export) so invalid hierarchies raise before any Mol is made
+    records = saamr_residue_records(universe)
+    xsec = _atomic_cross_section(universe)
+
+    ## 2) residue info and atom name of each atom, with atoms grouped by segment in residue order
+    # N.B.: records come in segment order, and every segment has a residue, so no segment is missed
+    residue_entry_of: dict[AtomicPrimitive, tuple[ResidueInfo, str]] = {}
+    segment_atoms: dict[Primitive, list[AtomicPrimitive]] = {}
+    for record in records:
+        atom_names = atom_names_of(record.particles)
+        for atom in record.particles:
+            residue_entry_of[atom] = (record.info, atom_names[atom])
+        segment_atoms.setdefault(record.segment, []).extend(record.particles)
+
+    ## 3) annotator writing the residue info
+    def atom_annotator(rdatom, atom, conn) -> None:
+        info, atom_name = residue_entry_of[atom]
+        if conn is not None:
+            atom_name = "*"  # linkers take their anchor's residue, but not its name
+        rdatom.SetMonomerInfo(residue_info_to_rdkit(info, atom_name, element_symbol=rdatom.GetSymbol()))
+
+    return xsec, list(segment_atoms.items()), atom_annotator
+
+def saamr_primitive_to_rdkit_mols(
+    universe: Primitive,
+    include_linkers: bool = True,
+    default_atom_position: Optional[Vector3] = None,
+) -> Iterator[Mol]:
+    """
+    Convert a SAAMR-like Primitive hierarchy (universe -> segment -> residue -> particle,
+    possibly with grouping Primitives between) to one RDKit Mol per segment, with
+    each atom's residue recorded as RDKit PDB residue info (AtomPDBResidueInfo)
+
+    Export counterpart to `saamr_primitive_from_rdkit`. Atoms are indexed residue by residue,
+    so the atoms of each residue are contiguous; each Mol carries the label and metadata
+    of its segment. Residue info is taken from each residue's metadata, falling back to
+    its label (name) and position in its segment (number, from 1); see `ResidueInfo.from_primitive`
+    Atom names are taken from each atom's metadata, falling back to element symbol plus
+    a count within the residue (e.g. "C1"), and are padded per PDB convention
+
+    Values are written in full; format limits (e.g. PDB's 3-character residue names)
+    are left to format-specific writers
+
+    N.B.: a segment holding several disconnected molecules becomes ONE Mol with
+    several fragments, and bonds between segments can't be represented as bonds
+    in per-segment Mols; they become linkers (if `include_linkers`) or are dropped,
+    and a warning is raised. Use `saamr_primitive_to_rdkit` to keep them
+
+    N.B.: insertion codes are not written; see the TODO on ResidueInfo
+
+    Parameters
+    ----------
+    universe : Primitive
+        The universe Primitive of a SAAMR-like hierarchy
+    include_linkers : bool, default True
+        Whether free and outward Connectors are exported as "*" linker atoms,
+        which take the residue of the atom they hang off
+    default_atom_position : Vector3, optional
+        Position given to atoms (and linkers) without geometry; the origin if None
+
+    Returns
+    -------
+    mols : Iterator[Mol]
+        The (unsanitized) RDKit Mol of each segment, in segment order
+
+    Raises
+    ------
+    ValueError
+        If the hierarchy is not a valid SAAMR-like hierarchy (raised on calling, before any Mol is made)
+    """
+    xsec, segment_atoms, atom_annotator = _saamr_segment_atoms(universe)
+
+    # warn about bonds which per-segment Mols can't hold
+    segment_of = {atom: segment for segment, atoms in segment_atoms for atom in atoms}
+    if (n_cross := sum(segment_of[atom1] is not segment_of[atom2] for atom1, atom2 in xsec.edges)):
+        warnings.warn(
+            f"{n_cross} bond(s) between segments can't be represented in per-segment Mols, "
+            f"so are exported as linkers (or dropped if include_linkers=False); "
+            "use `saamr_primitive_to_rdkit` to keep them as bonds"
+        )
+
+    # N.B.: a generator expression (rather than yielding here) so validation happens on calling
+    return (
+        chemical_graph_to_rdkit(
+            xsec.subgraph(atoms),  # N.B.: so bonds out of the segment become linkers
+            atoms=atoms,
+            include_linkers=include_linkers,
+            atom_annotator=atom_annotator,
+            default_atom_position=default_atom_position,
+            label=segment.label,
+            metadata=segment.metadata,
+        )
+            for segment, atoms in segment_atoms
+    )
+
+def saamr_primitive_to_rdkit(
+    universe: Primitive,
+    include_linkers: bool = True,
+    default_atom_position: Optional[Vector3] = None,
+) -> Mol:
+    """
+    Convert a SAAMR-like Primitive hierarchy to a single RDKit Mol holding every segment,
+    with each atom's residue recorded as RDKit PDB residue info (AtomPDBResidueInfo)
+
+    The inverse of `saamr_primitive_from_rdkit`; unlike `saamr_primitive_to_rdkit_mols`, bonds
+    between segments are kept as bonds. The Mol carries the label and metadata of the universe;
+    see `saamr_primitive_to_rdkit_mols` for how atoms are ordered and residue info is written
+
+    Parameters
+    ----------
+    universe : Primitive
+        The universe Primitive of a SAAMR-like hierarchy
+    include_linkers : bool, default True
+        Whether free Connectors are exported as "*" linker atoms,
+        which take the residue of the atom they hang off
+    default_atom_position : Vector3, optional
+        Position given to atoms (and linkers) without geometry; the origin if None
+
+    Returns
+    -------
+    mol : Mol
+        The (unsanitized) RDKit Mol
+
+    Raises
+    ------
+    ValueError
+        If the hierarchy is not a valid SAAMR-like hierarchy
+    """
+    xsec, segment_atoms, atom_annotator = _saamr_segment_atoms(universe)
+
+    return chemical_graph_to_rdkit(
+        xsec,
+        atoms=[atom for _, atoms in segment_atoms for atom in atoms],
+        include_linkers=include_linkers,
+        atom_annotator=atom_annotator,
+        default_atom_position=default_atom_position,
+        label=universe.label,
+        metadata=universe.metadata,
+    )

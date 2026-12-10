@@ -4,10 +4,15 @@ import pytest
 
 from anytree import PreOrderIter
 
+from typing import Optional
+
+from mupt.chemistry import ELEMENTS
 from mupt.chemistry.core import BondType
 from mupt.mupr.connection.connectors import Connector
 from mupt.mupr.primitives import CompositePrimitive, RootPrimitive, SimplePrimitive
 from mupt.mupr.primitives.primitive import Primitive
+from mupt.mupr.primitives.roles import PrimitiveRole
+from mupt.mupr.primitives.simple.atomic import AtomicPrimitive
 
 
 #region Builders
@@ -89,6 +94,25 @@ def build_group() -> CompositePrimitive:
     P = CompositePrimitive(children=[p1, p2], label="P")
 
     return CompositePrimitive(children=[P, q], label="G")
+
+#region SAAMR builders
+def saamr_atom(element: int | str = "H", label: Optional[str] = None) -> AtomicPrimitive:
+    """A PARTICLE-role atom, from its atomic number or element symbol"""
+    kwargs = {} if (label is None) else {"label": label}
+    element = ELEMENTS.symbol(element) if isinstance(element, str) else ELEMENTS[element]
+    return AtomicPrimitive(element=element, role=PrimitiveRole.PARTICLE, **kwargs)
+
+def saamr_residue(*children: Primitive, label: str = "residue", **kwargs) -> CompositePrimitive:
+    """A RESIDUE-role Primitive; extra kwargs (e.g. metadata) are passed through"""
+    return CompositePrimitive(children=list(children), label=label, role=PrimitiveRole.RESIDUE, **kwargs)
+
+def saamr_segment(*children: Primitive, label: str = "segment") -> CompositePrimitive:
+    """A SEGMENT-role Primitive"""
+    return CompositePrimitive(children=list(children), label=label, role=PrimitiveRole.SEGMENT)
+
+def saamr_universe(*children: Primitive) -> RootPrimitive:
+    """A UNIVERSE-role root"""
+    return RootPrimitive(children=list(children), label="universe", role=PrimitiveRole.UNIVERSE)
 
 #region Fixtures
 # N.B.: function-scoped, since tests may mutate the hierarchy (e.g. assign roles)
