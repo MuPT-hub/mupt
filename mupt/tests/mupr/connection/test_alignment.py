@@ -53,9 +53,11 @@ def connector_pair_control() -> tuple[Connector, Connector]:
     A pair of Connectors which are neither antiparallel nor antialigned
     Serves as a negative control for alignment check methods
     """
-    conn_a = randomly_placed_connector()
+    conn_a: Connector = randomly_placed_connector()
 
-    conn_b = conn_a.copy()  # common anchor precludes either type of alignment
+    conn_b: Connector = (
+        conn_a.copy()
+    )  # common anchor precludes either type of alignment
     # arbitrary angle range, just have to be some epsilon away from 0.0 or pi (mod 2*pi)
     angle: float = np.random.uniform(1 / 4 * np.pi, 3 / 4 * np.pi)
     rotation_axis = random_unit_vector(3)
@@ -312,8 +314,8 @@ class TestAntialignment:
         More precisely, check the align_connectors bond vector lies on
         the span of the vector difference between the two anchor sites
         """
-        conn_a = randomly_placed_connector(0, 1)
-        conn_b = randomly_placed_connector(1, 0)
+        conn_a: Connector = randomly_placed_connector(0, 1)
+        conn_b: Connector = randomly_placed_connector(1, 0)
 
         alignment.antialign_one_sided(conn_b, to_connector=conn_a)
         assert conn_b.is_antiparallel(conn_a)
@@ -326,8 +328,8 @@ class TestAntialignment:
         vector of align_connector to face the anchor of to_connector AND the
         linker of align_connector to be coincident with the anchor of to_connector
         """
-        conn_a = randomly_placed_connector(0, 1)
-        conn_b = randomly_placed_connector(1, 0)
+        conn_a: Connector = randomly_placed_connector(0, 1)
+        conn_b: Connector = randomly_placed_connector(1, 0)
 
         alignment.antialign_one_sided(
             conn_b, to_connector=conn_a, tailor_bond_length=True
@@ -384,8 +386,8 @@ class TestAntialignment:
         else:
             raise TypeError
 
-        conn_b_initial = conn_b.copy()
-        transform_actual = alignment.antialign_one_sided(
+        conn_b_initial: Connector = conn_b.copy()
+        transform_actual: RigidTransform = alignment.antialign_one_sided(
             align_connector=conn_b,
             to_connector=conn_a,
             defer_transform=True,
@@ -409,11 +411,11 @@ class TestAntialignment:
         Test that out-of-place antialignment returns a transformed
         copy of a Connector without modifying the original
         """
-        conn_a = randomly_placed_connector(0, 1)
-        conn_b = randomly_placed_connector(1, 0)
+        conn_a: Connector = randomly_placed_connector(0, 1)
+        conn_b: Connector = randomly_placed_connector(1, 0)
 
-        conn_b_initial = conn_b.copy()
-        conn_b_aligned = alignment.antialigned_one_sided(
+        conn_b_initial: Connector = conn_b.copy()
+        conn_b_aligned: Connector = alignment.antialigned_one_sided(
             align_connector=conn_b,
             to_connector=conn_a,
             tailor_bond_length=True,
@@ -433,8 +435,8 @@ class TestAntialignment:
         Test that mutual antialignment does indeed result in
         both Connectors being antialigned to one another
         """
-        conn_a = randomly_placed_connector(0, 1)
-        conn_b = randomly_placed_connector(1, 0)
+        conn_a: Connector = randomly_placed_connector(0, 1)
+        conn_b: Connector = randomly_placed_connector(1, 0)
 
         alignment.antialign_mutually(conn_b, to_connector=conn_a)
 
@@ -484,8 +486,8 @@ class TestAntialignment:
         Test that antialigned Connectors can have their dihedral angles
         configured to any desired angle about the mutual bond vector span
         """
-        conn_a = randomly_placed_connector(assign_tangent=True)
-        conn_b = randomly_placed_connector(assign_tangent=True)
+        conn_a: Connector = randomly_placed_connector(assign_tangent=True)
+        conn_b: Connector = randomly_placed_connector(assign_tangent=True)
 
         alignment.antialign_mutually(
             conn_b,
@@ -512,8 +514,8 @@ class TestAntialignment:
         Test that antialigned Connectors can have their dihedral angles
         configured in a deferred transformation
         """
-        conn_a = randomly_placed_connector(assign_tangent=True)
-        conn_b = randomly_placed_connector(assign_tangent=True)
+        conn_a: Connector = randomly_placed_connector(assign_tangent=True)
+        conn_b: Connector = randomly_placed_connector(assign_tangent=True)
 
         transforms: tuple[
             RigidTransform,
