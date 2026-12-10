@@ -501,10 +501,12 @@ class TestAntialignment:
         )
 
     @pytest.mark.parametrize("dihedral_angle_rad", example_dihedral_angles())
+    @pytest.mark.parametrize("match_bond_length", (False, True))
     def test_antialignment_mutual_with_deferred_transforms_and_dihedral(
         self,
         alignment: ConnectorAntialignmentStrategy,
         dihedral_angle_rad: float,
+        match_bond_length: bool,
     ) -> None:
         """
         Test that antialigned Connectors can have their dihedral angles
@@ -521,15 +523,17 @@ class TestAntialignment:
             to_connector=conn_a,
             dihedral_angle_rad=dihedral_angle_rad,
             defer_transform=True,
-            match_bond_length=True,
+            match_bond_length=match_bond_length,
         )
         assert transforms is not None
 
-        transform_a, transform_b = transforms  # unpack only if certain that is non-null
+        transform_b, transform_a = transforms  # unpack only if certain that is non-null
         conn_a.rigidly_transform(transform_a)
         conn_b.rigidly_transform(transform_b)
 
-        assert conn_b.is_antialigned(conn_a)
+        # checking only antiparallel since that holds even when match_bond_length=False
+        assert conn_b.is_antiparallel(conn_a)
+        assert conn_a.is_antiparallel(conn_b)
 
         assert_allclose(
             np.cos(dihedral_angle_rad),
