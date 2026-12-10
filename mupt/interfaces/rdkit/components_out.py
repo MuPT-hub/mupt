@@ -5,12 +5,12 @@ and chemical graphs) as RDKit objects
 Export counterpart to `components`, which recasts RDKit objects as MuPT core objects
 """
 
-from typing import AbstractSet, Any, Callable, Hashable, Mapping, Optional, Sequence
+from typing import AbstractSet, Any, Callable, Hashable, Optional, Sequence
 
 import numpy as np
 from networkx import Graph
 
-from rdkit.Chem.rdchem import Atom, BondType, Mol, RWMol, Conformer
+from rdkit.Chem.rdchem import Atom, AtomPDBResidueInfo, BondType, Mol, RWMol, Conformer
 from rdkit.Geometry import Point3D
 
 from ... import TOOLKIT_NAME
@@ -20,40 +20,85 @@ from ...chemistry.rdkit.labelling import RDMOL_NAME_WRITE_PROP
 from ...chemistry.conversion import element_to_rdkit_atom
 from ...geometry.arraytypes import Vector3
 
-from ...mupr.primitives.primitive import Primitive
 from ...mupr.primitives.simple.atomic import AtomicPrimitive
 from ...mupr.connection.connectors import Connector
 
 from .._shared.linkers import linkers_by_anchor
+from .._shared.saamr import ResidueInfo
 
 type MapNumberFactory = Callable[[AbstractSet[Hashable]], Optional[int]]
+# GG: called with (RDKit Atom, atomic Primitive, None) for each atom, and with
+# (RDKit linker Atom, anchor atomic Primitive, Connector) for each linker
+type AtomAnnotator = Callable[[Atom, AtomicPrimitive, Optional[Connector]], None]
 
 
-#region Atom props
-# GG: atom props recording residue membership, for hierarchy reconstruction and downstream PDB export
-RESIDUE_INDEX_PROP: str = "mupt_residue_index"  # 1-based, restarts in each Mol
+#region Legacy atom props
+# GG: FLAG/LEGACY residue props formerly written by the plain exporter; no longer written by anything here
+# (residue info is now written only by the SAAMR exporter, as RDKit PDB residue info), but kept so
+# temporary/sdf.py, which imports MUPT_RDKIT_ATOM_PROPS, still imports; remove alongside that module
+RESIDUE_INDEX_PROP: str = "mupt_residue_index"
 RESIDUE_LABEL_PROP: str = "mupt_residue_label"
-RESIDUE_NAME_PROP: str = "mupt_residue_name"  # only set if the residue's metadata has a "residue_name"
+RESIDUE_NAME_PROP: str = "mupt_residue_name"
 
-# MuPT atom props written by the exporter, e.g. for writers which must carry them explicitly (SDF)
 MUPT_RDKIT_ATOM_PROPS: tuple[str, ...] = (
     RESIDUE_INDEX_PROP,
     RESIDUE_LABEL_PROP,
     RESIDUE_NAME_PROP,
 )
 
-def assign_residue_props(
-    rdatom: Atom,
-    residue: Primitive,
-    residue_idx: int,
-) -> None:
-    """Record on an RDKit Atom (or linker) which residue it belongs to"""
-    assign_property_to_rdobj(rdatom, RESIDUE_INDEX_PROP, residue_idx, preserve_type=True)
-    assign_property_to_rdobj(rdatom, RESIDUE_LABEL_PROP, str(residue.label), preserve_type=True)
+#region Residue info
+def pdb_padded_atom_name(atom_name: str, element_symbol: str) -> str:
+    """
+    Pad an atom name to PDB's 4-character atom name field, per PDB convention:
+    names of atoms with 1-character element symbols start in the field's 2nd column
+    (e.g. " CA "), and those with 2-character element symbols in its 1st (e.g. "FE  ")
 
-    # GG: forwarded so the PDB step can follow the _pdb_resname priority without the Primitive
-    if "residue_name" in residue.metadata:
-        assign_property_to_rdobj(rdatom, RESIDUE_NAME_PROP, str(residue.metadata["residue_name"]), preserve_type=True)
+    N.B.: RDKit's PDB writer right-justifies names given unpadded (e.g. "  CA"), hence this;
+    names of 4 or more characters are returned unchanged (not truncated)
+    """
+    if len(atom_name) >= 4:
+        return atom_name
+
+    if len(element_symbol) == 1:
+        atom_name = f" {atom_name}"
+    return atom_name.ljust(4)
+
+def residue_info_to_rdkit(
+    info: ResidueInfo,
+    atom_name: str,
+    element_symbol: str,
+) -> AtomPDBResidueInfo:
+    """
+    RDKit PDB residue info for an atom of the given residue; inverse of `components.residue_info_from_rdkit`
+
+    The PDB-specific subclass of AtomMonomerInfo is used, since it is what RDKit's PDB writer
+    (and downstream tools, e.g. MDAnalysis) read; values are written in full, with format
+    limits (e.g. PDB's 3-character residue names) left to format-specific writers
+
+    N.B.: no insertion code is written; see the TODO on ResidueInfo
+
+    Parameters
+    ----------
+    info : ResidueInfo
+        The residue the atom belongs to
+    atom_name : str
+        The name of the atom within its residue; padded per PDB convention
+    element_symbol : str
+        The atom's element symbol, which sets how its name is padded
+
+    Returns
+    -------
+    pdb_info : AtomPDBResidueInfo
+        The residue info, to be set with Atom.SetMonomerInfo
+    """
+    pdb_info = AtomPDBResidueInfo()
+    pdb_info.SetName(pdb_padded_atom_name(atom_name, element_symbol))
+    pdb_info.SetResidueName(info.name)
+    pdb_info.SetResidueNumber(info.number)
+    pdb_info.SetChainId(info.chain_id)
+    pdb_info.SetMonomerClass(info.monomer_class)
+
+    return pdb_info
 
 #region Defaults
 def DEFAULT_MAP_NUMBER_FACTORY(markers: AbstractSet[Hashable]) -> Optional[int]:
@@ -159,8 +204,8 @@ def _add_bond(
 def chemical_graph_to_rdkit(
     graph: Graph,
     atoms: Sequence[AtomicPrimitive],
-    residue_of: Mapping[AtomicPrimitive, Primitive],
     include_linkers: bool = True,
+    atom_annotator: Optional[AtomAnnotator] = None,
     default_atom_position: Optional[Vector3] = None,
     label: Optional[Hashable] = None,
     metadata: Optional[dict[Hashable, Any]] = None,
@@ -180,13 +225,13 @@ def chemical_graph_to_rdkit(
         An atomic cross-section graph, whose edges carry RDKit BondTypes under BOND_TYPE_ATTR
     atoms : Sequence[AtomicPrimitive]
         The nodes of `graph` to export, in the order they should be indexed
-    residue_of : Mapping[AtomicPrimitive, Primitive]
-        The residue owning each atom, e.g. from `residue_map`; residues are indexed
-        from 1 in the order they first appear among `atoms`, and linkers belong to
-        the residue of their anchor atom
     include_linkers : bool, default True
         Whether Connectors which don't lead to another atom of `graph`
         are exported as "*" linker atoms
+    atom_annotator : AtomAnnotator, optional
+        Called on each RDKit Atom once added to the Mol, e.g. to attach residue info;
+        with (atom, atomic Primitive, None) for atoms, and (linker, anchor atomic
+        Primitive, Connector) for linkers
     default_atom_position : Vector3, optional
         Position given to atoms (and linkers) without geometry; the origin if None
     label : Hashable, optional
@@ -212,34 +257,31 @@ def chemical_graph_to_rdkit(
     mol = RWMol()
     conf = Conformer(len(atoms) + sum(len(linkers_of.get(atom, ())) for atom in atoms))
     idxs: dict[AtomicPrimitive, int] = {}
-    residue_idxs: dict[Primitive, int] = {}
 
-    ## 1) add atoms, each followed by its linkers, with residue info
-    # N.B.: linkers directly after their anchor stay within the anchor's residue,
-    # so the contiguous atom order keeps every residue contiguous
+    ## 1) add atoms, each followed by its linkers
+    # N.B.: linkers directly after their anchor stay within any contiguous run (e.g. a residue) of their anchor
     for atom in atoms:
-        residue = residue_of[atom]
-        residue_idx = residue_idxs.setdefault(residue, len(residue_idxs) + 1)
-
-        # add atom, with residue info
+        # add atom
         idxs[atom] = _add_rdkit_atom(
             mol=mol,
             conf=conf,
             rdatom=atomic_primitive_to_rdkit_atom(atom),
             position=atom_position_for_rdkit(atom, default_atom_position),
         )
-        assign_residue_props(mol.GetAtomWithIdx(idxs[atom]), residue, residue_idx)
+        if atom_annotator is not None:
+            atom_annotator(mol.GetAtomWithIdx(idxs[atom]), atom, None)
 
         if include_linkers:
             for conn in linkers_of.get(atom, ()):
-                # add linker, with residue info
+                # add linker
                 linker_idx = _add_rdkit_atom(
                     mol=mol,
                     conf=conf,
                     rdatom=connector_to_rdkit_linker(conn),
                     position=linker_position_for_rdkit(conn, default_atom_position),
                 )
-                assign_residue_props(mol.GetAtomWithIdx(linker_idx), residue, residue_idx)
+                if atom_annotator is not None:
+                    atom_annotator(mol.GetAtomWithIdx(linker_idx), atom, conn)
 
                 # linkers are not in the graph,
                 # so their bonds must be added here

@@ -1,6 +1,8 @@
 """
 Utilities for extracting information from and recasting RDKit objects
 (e.g. Atom, Bond, Conformer, etc.) and recasting them as MuPT core objects
+
+GG: renamed to components_in.py to better mirror components_out.py
 """
 
 from typing import (
@@ -31,6 +33,7 @@ from ...chemistry.rdkit.selection import (
 from ...geometry.arraytypes import Vector3, Array2x3, ArrayNx3
 from ...mupr.connection.types import ConnectorLabel, ConnectorLabeller
 from ...mupr.connection.connectors import Connector, AttachmentPoint
+from .._shared.saamr import ResidueInfo  # GG: for residue info import
 
 type AtomLabeller = Callable[[Atom], Hashable]
 type MarkersFactory = Callable[[Atom], AbstractSet[Hashable]]
@@ -337,3 +340,41 @@ def connector_pair_from_rdkit_bond(
         begin_connector.lock()  # mutually locks end_connector also
 
     return idxs_to_connectors
+
+
+#region Residue info
+# GG: appended for SAAMR import; inverse of the residue info written on export (see components_export)
+def residue_info_from_rdkit(atom: Atom) -> tuple[Optional[ResidueInfo], str]:
+    """
+    Read the residue info and atom name an RDKit Atom carries in its AtomMonomerInfo,
+    if any (as set by e.g. MolFromPDBBlock, MolFromSequence, or AddHs(addResidueInfo=True))
+
+    Whitespace padding (e.g. PDB atom names like " CA ") is stripped
+
+    N.B.: the insertion code (only on the PDB-specific AtomPDBResidueInfo) is not read;
+    see the TODO on ResidueInfo
+
+    Parameters
+    ----------
+    atom : Atom
+        The RDKit Atom to read
+
+    Returns
+    -------
+    info : ResidueInfo or None
+        The residue info of the atom, or None if it carries no AtomMonomerInfo
+    atom_name : str
+        The atom's name within its residue ("" if it carries no AtomMonomerInfo)
+    """
+    monomer_info = atom.GetMonomerInfo()
+    if monomer_info is None:
+        return None, ""
+
+    # N.B.: GetMonomerInfo returns whichever subclass was set; both carry these base fields
+    info = ResidueInfo(
+        name=monomer_info.GetResidueName().strip(),
+        number=monomer_info.GetResidueNumber(),
+        chain_id=monomer_info.GetChainId().strip(),
+        monomer_class=monomer_info.GetMonomerClass().strip(),
+    )
+    return info, monomer_info.GetName().strip()
