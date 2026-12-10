@@ -64,7 +64,7 @@ class ConnectorDihedralRotator:
             to_connector, within=self.alignment_tolerance
         ):
             raise ConnectorAntialignmentError(
-                "Cannot modify dihedral angle between non-antialigned Connectors"
+                "Cannot modify dihedral angle between non-antiparallel Connectors"
             )
 
     def _precondition_dihedral(

@@ -254,7 +254,7 @@ class TestDihedralRotation:
 
         with pytest.raises(
             ConnectorAntialignmentError,
-            match="non-antialigned Connectors",
+            match="non-antiparallel Connectors",
         ):
             dihedral_rotator._precondition_dihedral(conn_a, conn_b)
 
