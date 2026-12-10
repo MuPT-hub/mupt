@@ -103,7 +103,7 @@ class TestAntialignment:
         conn_b = randomly_placed_connector(1, 0)
 
         alignment.antialign_one_sided(
-            conn_b, to_connector=conn_a, match_bond_length=True
+            conn_b, to_connector=conn_a, tailor_bond_length=True
         )
 
         assert compare_optional_positions(
@@ -162,7 +162,7 @@ class TestAntialignment:
             align_connector=conn_b,
             to_connector=conn_a,
             roll_back_transform=True,
-            match_bond_length=False,
+            tailor_bond_length=False,
         )
 
         assert transform_actual is not None
@@ -189,7 +189,7 @@ class TestAntialignment:
         conn_b_aligned = alignment.antialigned_one_sided(
             align_connector=conn_b,
             to_connector=conn_a,
-            match_bond_length=True,
+            tailor_bond_length=True,
         )
 
         assert conn_b_initial.coincides_with(conn_b)  # test that original is unmodified

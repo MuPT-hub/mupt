@@ -212,16 +212,22 @@ class ConnectorAntialignmentStrategy(ABC):
         """
         ...
 
+    ## TB: very specifically NOT calling this method "match_bond_length", since that
+    ## inplies a mutuality which does not occur here (only one length gets adjusted)
+    ## match_bond_length is only to be used for mutual antialignments
     @abstractmethod
-    def _match_bond_length(
+    def tailor_bond_length(
         self,
         align_connector: Connector,
         to_connector: Connector,
     ) -> None:
         """
-        Ensure both connectors have the same bond length
-        (i.e. anchor-to-linker distance) after an alignment
-        transformation has been applied
+        Lengthen or shorten the anchor-to-linker distance of align_connector
+        such that an antialignment transform using this ConnectorAntialignmentStrategy
+        would place its linker exactly coincident with the anchor of to_connector
+
+        In other words, ensures an antialignment transformation induces
+        exact overlap, rather than just making the Connectors antiparallel
         """
         ...
 
@@ -232,7 +238,7 @@ class ConnectorAntialignmentStrategy(ABC):
         to_connector: Connector,
         *,
         roll_back_transform: bool,
-        match_bond_length: bool,
+        tailor_bond_length: bool,
     ) -> Generator[RigidTransform, None, None]:
         """Apply an alignment and optionally undo its rigid motion on exit."""
         transformation = self.antialignment_transformation(
@@ -240,8 +246,8 @@ class ConnectorAntialignmentStrategy(ABC):
         )
         align_connector.rigidly_transform(transformation)
         try:
-            if match_bond_length:
-                self._match_bond_length(
+            if tailor_bond_length:
+                self.tailor_bond_length(
                     align_connector=align_connector,
                     to_connector=to_connector,
                 )
@@ -257,7 +263,7 @@ class ConnectorAntialignmentStrategy(ABC):
         align_connector: Connector,
         to_connector: Connector,
         roll_back_transform: bool = False,
-        match_bond_length: bool = False,
+        tailor_bond_length: bool = False,
     ) -> Optional[RigidTransform]:
         """
         Apply one-half of a complete, mutual Connector antialignment by manipulating
@@ -291,7 +297,7 @@ class ConnectorAntialignmentStrategy(ABC):
             Connector antialignments, i.e. to hand back the rigid transformation
             needed to move attached non-Connector parts into place while also
             making sure to not double-apply it to this Connector
-        match_bond_length: bool, default False
+        tailor_bond_length: bool, default False
             Flag which dictates whether to match the bond
             length of align_connector with that of to_connector
 
@@ -309,7 +315,7 @@ class ConnectorAntialignmentStrategy(ABC):
             align_connector,
             to_connector=to_connector,
             roll_back_transform=roll_back_transform,
-            match_bond_length=match_bond_length,
+            tailor_bond_length=tailor_bond_length,
         ) as transformation:
             if roll_back_transform:
                 return transformation
@@ -318,7 +324,7 @@ class ConnectorAntialignmentStrategy(ABC):
         self,
         align_connector: Connector,
         to_connector: Connector,
-        match_bond_length: bool = False,
+        tailor_bond_length: bool = False,
     ) -> Connector:
         """
         Return a copy of align_connector which is antialigned with to_connector
@@ -331,7 +337,7 @@ class ConnectorAntialignmentStrategy(ABC):
             align_connector_new,
             to_connector=to_connector,
             roll_back_transform=False,  # copy sidesteps worry about moving original
-            match_bond_length=match_bond_length,
+            tailor_bond_length=tailor_bond_length,
         )
         return align_connector_new
 
@@ -390,13 +396,13 @@ class ConnectorAntialignmentStrategy(ABC):
             self._antialignment_one_sided(
                 align_connector,
                 to_connector=to_connector,
-                match_bond_length=True,
+                tailor_bond_length=True,
                 roll_back_transform=roll_back_transform,
             ) as align_connector_transform,
             self._antialignment_one_sided(
                 to_connector,
                 to_connector=align_connector,
-                match_bond_length=True,
+                tailor_bond_length=True,
                 roll_back_transform=roll_back_transform,
             ) as to_connector_transform,
         ):
@@ -462,7 +468,7 @@ class ConnectorAntialignmentRigid(ConnectorAntialignmentStrategy):
             * RigidTransform.from_translation(-align_connector.anchor.position)
         )
 
-    def _match_bond_length(
+    def tailor_bond_length(
         self,
         align_connector: Connector,
         to_connector: Connector,
@@ -497,7 +503,7 @@ class ConnectorAntialignmentBallistic(ConnectorAntialignmentStrategy):
 
         return align_connector.rotation_about_anchor(antialign_rotation)
 
-    def _match_bond_length(
+    def tailor_bond_length(
         self,
         align_connector: Connector,
         to_connector: Connector,
@@ -506,7 +512,6 @@ class ConnectorAntialignmentBallistic(ConnectorAntialignmentStrategy):
         Set align_connector's bond length to be the distance
         from its anchor to the anchor of to_connector
         """
-        separation = norm(
-            align_connector.anchor.position - to_connector.anchor.position
+        align_connector.set_bond_length(
+            norm(align_connector.anchor.position - to_connector.anchor.position)
         )
-        align_connector.set_bond_length(separation)
