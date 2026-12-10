@@ -440,10 +440,13 @@ class TestAntialignment:
 
         assert conn_a.is_antialigned(conn_b)
 
-    def test_antialignment_mutual_with_deferred_transform(
+    def test_antialignment_mutual_with_deferred_transforms(
         self, alignment: ConnectorAntialignmentStrategy
     ) -> None:
-        """Replaying the returned transforms reproduces direct mutual alignment."""
+        """
+        Test that deferring and then applying a pair of
+        returned transform reproduces direct mutual alignment
+        """
         conn_a = Connector(
             anchor=AttachmentPoint(position=np.array([0.0, 0.0, 0.0])),
             linker=AttachmentPoint(position=np.array([0.0, 0.0, 1.0])),
@@ -489,6 +492,43 @@ class TestAntialignment:
             to_connector=conn_a,
             dihedral_angle_rad=dihedral_angle_rad,
         )
+        assert conn_b.is_antialigned(conn_a)
+
+        assert_allclose(
+            np.cos(dihedral_angle_rad),
+            np.dot(conn_a.unit_normal_vector, conn_b.unit_normal_vector),
+            atol=1e-12,  # DEV: this epsilon may need adjustment
+        )
+
+    @pytest.mark.parametrize("dihedral_angle_rad", example_dihedral_angles())
+    def test_antialignment_mutual_with_deferred_transforms_and_dihedral(
+        self,
+        alignment: ConnectorAntialignmentStrategy,
+        dihedral_angle_rad: float,
+    ) -> None:
+        """
+        Test that antialigned Connectors can have their dihedral angles
+        configured in a deferred transformation
+        """
+        conn_a = randomly_placed_connector(assign_tangent=True)
+        conn_b = randomly_placed_connector(assign_tangent=True)
+
+        transforms: tuple[
+            RigidTransform,
+            RigidTransform,
+        ] = alignment.antialign_mutually(
+            conn_b,
+            to_connector=conn_a,
+            dihedral_angle_rad=dihedral_angle_rad,
+            defer_transform=True,
+            match_bond_length=True,
+        )
+        assert transforms is not None
+
+        transform_a, transform_b = transforms  # unpack only if certain that is non-null
+        conn_a.rigidly_transform(transform_a)
+        conn_b.rigidly_transform(transform_b)
+
         assert conn_b.is_antialigned(conn_a)
 
         assert_allclose(
