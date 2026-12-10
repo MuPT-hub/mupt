@@ -1,7 +1,6 @@
 """Unit tests for Connector bond antialignment protocols"""
 
 import pytest
-from itertools import product as cartesian
 
 import numpy as np
 from numpy.testing import assert_allclose
@@ -14,6 +13,7 @@ from mupt.geometry.coordinates.directions import random_unit_vector, random_tang
 from mupt.mupr.connection.connectors import AttachmentPoint, Connector
 from mupt.mupr.connection.exceptions import ConnectorAntialignmentError
 from mupt.mupr.connection.alignment import (
+    ConnectorDihedralRotator,
     ConnectorAntialignmentStrategy,
     ConnectorAntialignmentRigid,
     ConnectorAntialignmentBallistic,
@@ -24,6 +24,28 @@ from mupt.mupr.connection.alignment import (
 def rng() -> np.random.Generator:
     """Seeded random number shared among tests here"""
     return np.random.default_rng(seed=5772)
+
+
+def example_dihedral_angles() -> tuple[float, ...]:
+    """Collection of deihdral angles for testing various parts of precision range"""
+    return (
+        0.0,
+        1e-12,
+        1e-6,
+        2 * np.pi / 1_000,
+        np.pi / 6,
+        np.pi / 4,
+        1.0,
+        np.pi / 3,
+        np.pi / 2,
+        np.pi,
+        np.pi + 1e-6,
+        np.pi - 1e-6,
+        2.0,
+        2 / 3 * np.pi,
+        3 / 2 * np.pi,
+        2 * np.pi - 1e-6,
+    )
 
 
 ## Tests proper
@@ -62,6 +84,88 @@ def test_are_antialigned(
 
 
 @pytest.mark.parametrize(
+    "dihedral_rotator", [ConnectorDihedralRotator(alignment_tolerance=1e-6)]
+)
+class TestDihedralRotation:
+    """
+    Tests for the preconditions, calculation, and application of dihedral
+    angle rotations about the ConnectorDihedralRotator is expected to implement
+    """
+
+    # TODO: test spearate parts of precondition
+    def test_dihedral_guard_missing_dihedral_planes(
+        self, dihedral_rotator: ConnectorDihedralRotator
+    ) -> None:
+        """
+        Test that the dihedral precondition method catches pairs of
+        Connectors in which one of both do not have a defined tangent
+        vector (and by extension, dihedral plane orientation)
+        """
+        conn_a = Connector()
+        conn_b = Connector()
+
+        with pytest.raises(
+            ConnectorAntialignmentError,
+            match="undefined dihedral planes",
+        ):
+            dihedral_rotator._precondition_dihedral(conn_a, conn_b)
+
+    def test_dihedral_guard_non_antialigned(
+        self, dihedral_rotator: ConnectorDihedralRotator
+    ) -> None:
+        """
+        Test that the dihedral precondition method catches pairs of Connectors
+        which have not been antialigned (i.e. anchors and linkers don't overlap)
+        """
+        conn_a = Connector(
+            anchor=AttachmentPoint({0}, position=np.array([0.0, 0.0, 0.0])),
+            linker=AttachmentPoint({1}, position=np.array([0.0, 2.0, 0.0])),
+        )  # need to have valid tangents defined, but bond vectors non-antialigned
+        conn_a.tangent_vector = np.array([0.0, 0.0, 3.0])
+
+        conn_b = Connector(
+            anchor=AttachmentPoint({1}, position=np.array([1.0, 0.0, 0.0])),
+            linker=AttachmentPoint({0}, position=np.array([1.0, 0.0, 1.0])),
+        )  # need to have valid tangents defined, but bond vectors non-antialigned
+        conn_b.tangent_vector = np.array([-3.0, 0.0, 0.0])
+
+        with pytest.raises(
+            ConnectorAntialignmentError,
+            match="non-antialigned Connectors",
+        ):
+            dihedral_rotator._precondition_dihedral(conn_a, conn_b)
+
+    @pytest.mark.parametrize("dihedral_angle_increment_rad", example_dihedral_angles())
+    def test_dihedral_increment(
+        self,
+        dihedral_rotator: ConnectorDihedralRotator,
+        dihedral_angle_increment_rad: float,
+    ) -> None:
+        """
+        Test that antialigned Connectors can have their dihedral angles
+        incremented by a desired amount while remaining antialigned
+        """
+        conn_a: Connector = randomly_placed_connector(assign_tangent=True)
+        conn_b: Connector = conn_a.counterpart()
+        conn_b.tangent_vector = random_tangent(conn_b.bond_vector)
+
+        conn_b_normal_init = conn_b.unit_normal_vector[:]
+        dihedral_rotator.increment_dihedral(
+            align_connector=conn_b,
+            to_connector=conn_a,
+            dihedral_angle_increment_rad=dihedral_angle_increment_rad,
+        )
+        conn_b_normal_final = conn_b.unit_normal_vector[:]
+
+        assert conn_a.is_antialigned(conn_b)
+        assert_allclose(
+            np.dot(conn_b_normal_final, conn_b_normal_init),
+            np.cos(dihedral_angle_increment_rad),
+            atol=1e-12,
+        )
+
+
+@pytest.mark.parametrize(
     "alignment",
     [
         ConnectorAntialignmentRigid(),
@@ -70,8 +174,8 @@ def test_are_antialigned(
 )
 class TestAntialignment:
     """
-    Tests for the calculation and application methods each
-    ConnectorAntialignmentStrategy is expected to implement
+    Tests for the antialignment calculation and application methods
+    each ConnectorAntialignmentStrategy is expected to implement
     """
 
     def test_antialignment_one_sided_no_bond_match(
@@ -246,144 +350,28 @@ class TestAntialignment:
             assert_allclose(conn.anchor.position, direct.anchor.position, atol=1e-8)
             assert_allclose(conn.linker.position, direct.linker.position, atol=1e-8)
 
+    @pytest.mark.parametrize("dihedral_angle_rad", example_dihedral_angles())
+    def test_antialignment_with_dihedral_assignment(
+        self,
+        alignment: ConnectorAntialignmentStrategy,
+        dihedral_angle_rad: float,
+    ) -> None:
+        """
+        Test that antialigned Connectors can have their dihedral angles
+        configured to any desired angle about the mutual bond vector span
+        """
+        conn_a = randomly_placed_connector(assign_tangent=True)
+        conn_b = randomly_placed_connector(assign_tangent=True)
 
-# Dihedral transformations
-def example_dihedral_angles() -> tuple[float, ...]:
-    """Collection of deihdral angles for testing various parts of precision range"""
-    return (
-        0.0,
-        1e-12,
-        1e-6,
-        2 * np.pi / 1_000,
-        np.pi / 6,
-        np.pi / 4,
-        1.0,
-        np.pi / 3,
-        np.pi / 2,
-        np.pi,
-        np.pi + 1e-6,
-        np.pi - 1e-6,
-        2.0,
-        2 / 3 * np.pi,
-        3 / 2 * np.pi,
-        2 * np.pi - 1e-6,
-    )
+        alignment.antialign_mutually(
+            conn_b,
+            to_connector=conn_a,
+            dihedral_angle_rad=dihedral_angle_rad,
+        )
+        assert conn_b.is_antialigned(conn_a)
 
-
-@pytest.mark.parametrize(
-    "antialign_strategy",
-    [ConnectorAntialignmentRigid(), ConnectorAntialignmentBallistic()],
-)
-def test_dihedral_guard_missing_dihedral_planes(
-    antialign_strategy: ConnectorAntialignmentStrategy,
-) -> None:
-    """
-    Test that the dihedral precondition method catches pairs of
-    Connectors in which one of both do not have a defined tangent
-    vector (and by extension, dihedral plane orientation)
-    """
-    conn_a = Connector()
-    conn_b = Connector()
-
-    with pytest.raises(
-        ConnectorAntialignmentError,
-        match="undefined dihedral planes",
-    ):
-        antialign_strategy._precondition_dihedral(conn_a, conn_b)
-
-
-@pytest.mark.parametrize(
-    "antialign_strategy",
-    [ConnectorAntialignmentRigid(), ConnectorAntialignmentBallistic()],
-)
-def test_dihedral_guard_non_antialigned(
-    antialign_strategy: ConnectorAntialignmentStrategy,
-) -> None:
-    """
-    Test that the dihedral precondition method catches pairs of Connectors
-    which have not been antialigned (i.e. anchors and linkers don't overlap)
-    """
-    conn_a = Connector(
-        anchor=AttachmentPoint({0}, position=np.array([0.0, 0.0, 0.0])),
-        linker=AttachmentPoint({1}, position=np.array([0.0, 2.0, 0.0])),
-    )  # need to have valid tangents defined, but bond vectors non-antialigned
-    conn_a.tangent_vector = np.array([0.0, 0.0, 3.0])
-
-    conn_b = Connector(
-        anchor=AttachmentPoint({1}, position=np.array([1.0, 0.0, 0.0])),
-        linker=AttachmentPoint({0}, position=np.array([1.0, 0.0, 1.0])),
-    )  # need to have valid tangents defined, but bond vectors non-antialigned
-    conn_b.tangent_vector = np.array([-3.0, 0.0, 0.0])
-
-    with pytest.raises(
-        ConnectorAntialignmentError,
-        match="non-antialigned Connectors",
-    ):
-        antialign_strategy._precondition_dihedral(conn_a, conn_b)
-
-
-@pytest.mark.parametrize(
-    "dihedral_angle_rad,antialign_strategy",
-    cartesian(
-        example_dihedral_angles(),
-        [ConnectorAntialignmentRigid(), ConnectorAntialignmentBallistic()],
-    ),
-)
-def test_dihedral_assignment(
-    dihedral_angle_rad: float,
-    antialign_strategy: ConnectorAntialignmentStrategy,
-) -> None:
-    """
-    Test that antialigned Connectors can have their dihedral angles
-    configured to any desired angle about the mutual bond vector span
-    """
-    conn_a = randomly_placed_connector(assign_tangent=True)
-    conn_b = randomly_placed_connector(assign_tangent=True)
-
-    antialign_strategy.antialign_mutually(
-        conn_b,
-        to_connector=conn_a,
-        dihedral_angle_rad=dihedral_angle_rad,
-    )
-    assert conn_b.is_antialigned(conn_a)
-
-    assert_allclose(
-        np.cos(dihedral_angle_rad),
-        np.dot(conn_a.unit_normal_vector, conn_b.unit_normal_vector),
-        atol=1e-12,  # DEV: this epsilon may need adjustment
-    )
-
-
-@pytest.mark.parametrize(
-    "dihedral_angle_increment_rad,antialign_strategy",
-    cartesian(
-        example_dihedral_angles(),
-        [ConnectorAntialignmentRigid(), ConnectorAntialignmentBallistic()],
-    ),
-)
-def test_dihedral_increment(
-    dihedral_angle_increment_rad: float,
-    antialign_strategy: ConnectorAntialignmentStrategy,
-) -> None:
-    """
-    Test that antialigned Connectors can have their dihedral angles
-    incremented by a desired amount while remaining antialigned
-    """
-    conn_a: Connector = randomly_placed_connector(assign_tangent=True)
-    conn_b: Connector = conn_a.counterpart()
-    conn_b.tangent_vector = random_tangent(conn_b.bond_vector)
-
-    conn_b_normal_init = conn_b.unit_normal_vector[:]
-    antialign_strategy.increment_dihedral(
-        align_connector=conn_b,
-        to_connector=conn_a,
-        dihedral_angle_increment_rad=dihedral_angle_increment_rad,
-    )
-    conn_b_normal_final = conn_b.unit_normal_vector[:]
-
-    assert conn_a.is_antialigned(conn_b)
-    assert_allclose(
-        np.dot(conn_b_normal_final, conn_b_normal_init),
-        np.cos(dihedral_angle_increment_rad),
-        atol=1e-12,
-    )
+        assert_allclose(
+            np.cos(dihedral_angle_rad),
+            np.dot(conn_a.unit_normal_vector, conn_b.unit_normal_vector),
+            atol=1e-12,  # DEV: this epsilon may need adjustment
+        )

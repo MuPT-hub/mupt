@@ -19,15 +19,20 @@ from .exceptions import ConnectorAntialignmentError
 from ...geometry.transforms.rigid.rotations import alignment_rotation
 
 
-class ConnectorAntialignmentStrategy(ABC):
+class ConnectorDihedralRotator:
     """
-    Defines interface for antialigning one Connector with another
-    I.e. Transforming one connector so that its linker is coincident to
-    the other's anchor and vice versa WITHOUT modifying the to_connector
+    Class which encapsulates methods for adjusting the dihedral angle between
+    two Connector instances, when such adjustment is well-defined, and the
+    calculation of rigid transformations which underlie those dihedral adjustments
     """
 
-    # Dihedral angles
-    ## Preconditions
+    def __init__(self, alignment_tolerance: float = 1e-6) -> None:
+        # TB: not storing pair of Connectors used throughout methods to avoid
+        # invalidate the weakrefs used for their global address registry and to
+        # make
+        self.alignment_tolerance = alignment_tolerance
+
+    # Preconditions
     def _precondition_dihedral_planes_defined(
         self,
         align_connector: Connector,
@@ -47,7 +52,6 @@ class ConnectorAntialignmentStrategy(ABC):
         self,
         align_connector: Connector,
         to_connector: Connector,
-        alignment_tolerance: float = 1e-6,
     ) -> None:
         """
         Check that the bond_vector of align_connector points
@@ -58,7 +62,7 @@ class ConnectorAntialignmentStrategy(ABC):
         dihedral angle sign convention and to preserve antialignment
         """
         if not align_connector.is_antiparallel(
-            to_connector, within=alignment_tolerance
+            to_connector, within=self.alignment_tolerance
         ):
             raise ConnectorAntialignmentError(
                 "Cannot modify dihedral angle between non-antialigned Connectors"
@@ -68,7 +72,6 @@ class ConnectorAntialignmentStrategy(ABC):
         self,
         align_connector: Connector,
         to_connector: Connector,
-        alignment_tolerance: float = 1e-6,
     ) -> None:
         """
         Precondition to ensure necessary conditions are met for
@@ -83,10 +86,9 @@ class ConnectorAntialignmentStrategy(ABC):
         self._precondition_antiparallel(
             align_connector=align_connector,
             to_connector=to_connector,
-            alignment_tolerance=alignment_tolerance,
         )
 
-    ## Calculation of rigid transformations
+    # Calculation of rigid transformations
     def dihedral_taring_transform(
         self,
         align_connector: Connector,
@@ -100,9 +102,7 @@ class ConnectorAntialignmentStrategy(ABC):
         are mutually antiantialigned a priori
         """
         if not suppress_precondition:
-            self._precondition_dihedral(
-                align_connector, to_connector, alignment_tolerance=alignment_tolerance
-            )
+            self._precondition_dihedral(align_connector, to_connector)
 
         # don't need to normalize, already done by alignment rotation calculation
         normal_alignment_rotation: Rotation = alignment_rotation(
@@ -127,9 +127,7 @@ class ConnectorAntialignmentStrategy(ABC):
         FROM the normal of to_connector TO the normal of align_connector
         """
         if not suppress_precondition:
-            self._precondition_dihedral(
-                align_connector, to_connector, alignment_tolerance=alignment_tolerance
-            )
+            self._precondition_dihedral(align_connector, to_connector)
 
         # DEV: purposely NOT using align_connector-only check, since we REQUIRE
         # antialignment for dihedral assignment to be valid (stronger precondition)
@@ -154,9 +152,7 @@ class ConnectorAntialignmentStrategy(ABC):
         FROM the normal of to_connector TO the normal of align_connector
         """
         # DEV: ALWAYS validate dihedral preconditions, suppress on sub-operations
-        self._precondition_dihedral(
-            align_connector, to_connector, alignment_tolerance=alignment_tolerance
-        )
+        self._precondition_dihedral(align_connector, to_connector)
 
         dihedral_tare_transform: RigidTransform = self.dihedral_taring_transform(
             align_connector,
@@ -176,7 +172,7 @@ class ConnectorAntialignmentStrategy(ABC):
 
         return dihedral_increment_transform * dihedral_tare_transform
 
-    ## Application of dihedral rotations
+    # Application of dihedral rotations
     def assign_dihedral(
         self,
         align_connector: Connector,
@@ -225,7 +221,14 @@ class ConnectorAntialignmentStrategy(ABC):
             )
         )
 
-    # Antialignment
+
+class ConnectorAntialignmentStrategy(ABC):
+    """
+    Defines interface for antialigning one Connector with another
+    I.e. Transforming one connector so that its linker is coincident to
+    the other's anchor and vice versa WITHOUT modifying the to_connector
+    """
+
     @abstractmethod
     def antialignment_transformation(
         self,
@@ -433,8 +436,10 @@ class ConnectorAntialignmentStrategy(ABC):
             ) as to_connector_transform,
         ):
             if dihedral_angle_rad is not None:
+                dihedral_rotator = ConnectorDihedralRotator(alignment_tolerance)
+
                 if not roll_back_transform:
-                    self.assign_dihedral(
+                    dihedral_rotator.assign_dihedral(
                         align_connector,
                         to_connector,
                         dihedral_angle_rad=dihedral_angle_rad,
@@ -444,7 +449,7 @@ class ConnectorAntialignmentStrategy(ABC):
                 # alignment transform without actually applying it
                 else:
                     dihedral_transform: RigidTransform = (
-                        self.dihedral_assignment_transform(
+                        dihedral_rotator.dihedral_assignment_transform(
                             align_connector=align_connector,
                             to_connector=to_connector,
                             dihedral_angle_rad=dihedral_angle_rad,
