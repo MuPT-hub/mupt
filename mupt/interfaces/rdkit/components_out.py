@@ -31,21 +31,6 @@ type MapNumberFactory = Callable[[AbstractSet[Hashable]], Optional[int]]
 # (RDKit linker Atom, anchor atomic Primitive, Connector) for each linker
 type AtomAnnotator = Callable[[Atom, AtomicPrimitive, Optional[Connector]], None]
 
-
-#region Legacy atom props
-# GG: FLAG/LEGACY residue props formerly written by the plain exporter; no longer written by anything here
-# (residue info is now written only by the SAAMR exporter, as RDKit PDB residue info), but kept so
-# temporary/sdf.py, which imports MUPT_RDKIT_ATOM_PROPS, still imports; remove alongside that module
-RESIDUE_INDEX_PROP: str = "mupt_residue_index"
-RESIDUE_LABEL_PROP: str = "mupt_residue_label"
-RESIDUE_NAME_PROP: str = "mupt_residue_name"
-
-MUPT_RDKIT_ATOM_PROPS: tuple[str, ...] = (
-    RESIDUE_INDEX_PROP,
-    RESIDUE_LABEL_PROP,
-    RESIDUE_NAME_PROP,
-)
-
 #region Residue info
 def pdb_padded_atom_name(atom_name: str, element_symbol: str) -> str:
     """
