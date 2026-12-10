@@ -16,7 +16,6 @@ from .components_in import (
 )
 from .components_out import (
     DEFAULT_MAP_NUMBER_FACTORY as DEFAULT_MAP_NUMBER_FACTORY,
-    MUPT_RDKIT_ATOM_PROPS as MUPT_RDKIT_ATOM_PROPS,
     atomic_primitive_to_rdkit_atom as atomic_primitive_to_rdkit_atom,
     connector_to_rdkit_linker as connector_to_rdkit_linker,
     atom_position_for_rdkit as atom_position_for_rdkit,

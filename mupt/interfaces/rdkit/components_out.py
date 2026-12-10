@@ -219,6 +219,7 @@ def chemical_graph_to_rdkit(
         Primitive, Connector) for linkers
     default_atom_position : Vector3, optional
         Position given to atoms (and linkers) without geometry; the origin if None
+        Only used if some atom has geometry; if none do, the Mol is given no conformer at all
     label : Hashable, optional
         Name given to the Mol, if any
     metadata : dict, optional
@@ -290,8 +291,11 @@ def chemical_graph_to_rdkit(
             metadata={},  # N.B.: the cross-section only records the bond type
         )
 
-    ## 3) add geometry
-    mol.AddConformer(conf, assignId=True)
+    ## 3) add geometry, if there is any
+    # GG: without any atom positions the conformer would hold only default positions
+    # leaving it out instead lets RDKit compute coordinates as needed
+    if any(atom.shape is not None for atom in atoms):
+        mol.AddConformer(conf, assignId=True)
 
     ## 4) add Mol-level data
     assign_property_to_rdobj(mol, "origin", TOOLKIT_NAME, preserve_type=True)

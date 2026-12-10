@@ -1,9 +1,11 @@
 """Tests for the plain (residue-unaware) RDKit exporter: molecule splitting and ordering"""
 # ruff: noqa: D103 ("undocumented public function")
 
+import numpy as np
 import pytest
 from networkx import Graph
 from rdkit import Chem
+from rdkit.Chem import AllChem
 
 from mupt.mupr.primitives.predicates import is_simple
 from mupt.interfaces.rdkit.importers import primitive_from_rdkit, saamr_primitive_from_rdkit
@@ -55,3 +57,18 @@ def test_writes_no_residue_info():
 
     assert all(atom.GetMonomerInfo() is None for atom in mol.GetAtoms())
     assert not any(prop.startswith("mupt_residue") for atom in mol.GetAtoms() for prop in atom.GetPropNames())
+
+
+#region Geometry
+def test_conformer_only_with_positions():
+    """Mols get a conformer only if some atom has a position, rather than one of default (origin) positions"""
+    mol = Chem.MolFromSmiles("[*:1]CC(=O)O")
+    assert primitive_to_rdkit(primitive_from_rdkit(mol)).GetNumConformers() == 0
+
+    conformer_idx = AllChem.Compute2DCoords(mol)
+    out = primitive_to_rdkit(primitive_from_rdkit(mol, conformer_idx=conformer_idx))
+    assert out.GetNumConformers() == 1
+    # N.B.: compared as sorted rows, since the exporter places each linker after its anchor atom
+    def sorted_rows(positions: np.ndarray) -> np.ndarray:
+        return positions[np.lexsort(positions.T[::-1])]
+    assert np.allclose(sorted_rows(out.GetConformer().GetPositions()), sorted_rows(mol.GetConformer(conformer_idx).GetPositions()))

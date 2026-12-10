@@ -111,6 +111,7 @@ def primitive_to_rdkit(
         Whether free and outward Connectors are exported as "*" linker atoms
     default_atom_position : Vector3, optional
         Position given to atoms (and linkers) without geometry; the origin if None
+        Only used if some atom has geometry; if none do, Mols are given no conformer
 
     Returns
     -------
@@ -164,6 +165,7 @@ def primitive_to_rdkit_mols(
         Whether free and outward Connectors are exported as "*" linker atoms
     default_atom_position : Vector3, optional
         Position given to atoms (and linkers) without geometry; the origin if None
+        Only used if some atom has geometry; if none do, Mols are given no conformer
 
     Yields
     ------
@@ -261,6 +263,7 @@ def saamr_primitive_to_rdkit_mols(
         which take the residue of the atom they hang off
     default_atom_position : Vector3, optional
         Position given to atoms (and linkers) without geometry; the origin if None
+        Only used if some atom has geometry; if none do, Mols are given no conformer
 
     Returns
     -------
@@ -319,6 +322,7 @@ def saamr_primitive_to_rdkit(
         which take the residue of the atom they hang off
     default_atom_position : Vector3, optional
         Position given to atoms (and linkers) without geometry; the origin if None
+        Only used if some atom has geometry; if none do, Mols are given no conformer
 
     Returns
     -------
