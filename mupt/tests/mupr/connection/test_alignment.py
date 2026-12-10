@@ -48,7 +48,130 @@ def example_dihedral_angles() -> tuple[float, ...]:
     )
 
 
+def connector_pair_control() -> tuple[Connector, Connector]:
+    """
+    A pair of Connectors which are neither antiparallel nor antialigned
+    Serves as a negative control for alignment check methods
+    """
+    conn_a = randomly_placed_connector()
+
+    conn_b = conn_a.copy()  # common anchor precludes either type of alignment
+    # arbitrary angle range, just have to be some epsilon away from 0.0 or pi (mod 2*pi)
+    angle: float = np.random.uniform(1 / 4 * np.pi, 3 / 4 * np.pi)
+    rotation_axis = random_unit_vector(3)
+    conn_b.rotation_about_anchor(Rotation.from_rotvec(angle * rotation_axis))
+
+    return conn_b, conn_b
+
+
+def connector_pair_antiparallel_first_only() -> tuple[Connector, Connector]:
+    """
+    A pair of Connectors of which the first is
+    antiparallel to the second, but NOT vice versa
+    """
+    conn_a = Connector(
+        AttachmentPoint(position=np.array([0.0, 0.0, 0.0])),
+        AttachmentPoint(position=np.array([1.0, 0.0, 0.0])),
+    )
+
+    conn_b = Connector(
+        AttachmentPoint(position=np.array([2.0, 0.0, 0.0])),
+        AttachmentPoint(position=np.array([2.0, 0.0, 1.0])),
+    )
+
+    return conn_a, conn_b
+
+
+def connector_pair_antiparallel_mutual() -> tuple[Connector, Connector]:
+    """
+    A pair of Connectors which are antiparallel only, i.e. the bond
+    vector of one points to the anchor of the other and vice versa
+
+    Weaker requirement than being antialigned (which this pair is not)
+    since the bond lengths of the Connectors may differ
+    """
+    conn_a = Connector(
+        AttachmentPoint(position=np.array([0.0, 0.0, 0.0])),
+        AttachmentPoint(position=np.array([2.0, 2.0, 2.0])),
+    )
+    # DEV: use RNG fixture here? (how exactly, since used for parametrize?)
+    conn_a.set_bond_length(np.random.uniform(0.0, 1.0))
+
+    conn_b = Connector(
+        AttachmentPoint(position=np.array([2.0, 2.0, 2.0])),
+        AttachmentPoint(position=np.array([0.0, 0.0, 0.0])),
+    )
+    conn_b.set_bond_length(conn_a.bond_length + 1.0)  # additive shift has no fixed pts
+
+    return conn_a, conn_b
+
+
+def connector_pair_antialigned() -> tuple[Connector, Connector]:
+    """
+    A pair of Connectors which are antialigned, i.e. the anchor
+    of one overlaps the linker of the other and vice versa
+
+    A fortiori, these Connectors are also antiparallel
+    """
+    conn_a = Connector(
+        AttachmentPoint(position=np.array([0.0, 0.0, 0.0])),
+        AttachmentPoint(position=np.array([1.0, 1.0, 1.0])),
+    )
+    conn_b = Connector(
+        AttachmentPoint(position=np.array([1.0, 1.0, 1.0])),
+        AttachmentPoint(position=np.array([0.0, 0.0, 0.0])),
+    )
+
+    return conn_a, conn_b
+
+
 ## Tests proper
+@pytest.mark.parametrize(
+    "align_connector,to_connector,antialigned_expected",
+    [
+        (*connector_pair_control(), False),
+        (*connector_pair_antiparallel_first_only(), True),
+        (*connector_pair_antiparallel_first_only()[::-1], False),
+        (*connector_pair_antiparallel_mutual(), True),
+        (*connector_pair_antialigned(), True),
+    ],
+)
+def test_is_antiparallel(
+    align_connector: Connector,
+    to_connector: Connector,
+    antialigned_expected: bool,
+    # tolerance: float,
+) -> None:
+    """
+    Test that antiparallel check correctly
+    identifies Conectors which point at one another
+    """
+    assert align_connector.is_antiparallel(to_connector) is antialigned_expected
+
+
+@pytest.mark.parametrize(
+    "align_connector,to_connector,antialigned_expected",
+    [
+        (*connector_pair_control(), False),
+        (*connector_pair_antiparallel_first_only(), False),
+        (*connector_pair_antiparallel_first_only()[::-1], False),
+        (*connector_pair_antiparallel_mutual(), False),
+        (*connector_pair_antialigned(), True),
+    ],
+)
+def test_is_antialigned(
+    align_connector: Connector,
+    to_connector: Connector,
+    antialigned_expected: bool,
+    # tolerance: float,
+) -> None:
+    """
+    Test that antialignment check correctly
+    identifies Conectors whose sites overlap
+    """
+    assert align_connector.is_antialigned(to_connector) is antialigned_expected
+
+
 @pytest.mark.parametrize(
     "perturbation,tolerance,expected_antialigned",
     [
@@ -66,15 +189,15 @@ def example_dihedral_angles() -> tuple[float, ...]:
         (1e-6 + 1e-8, 1e-6 - 1e-8, False),
     ],
 )
-def test_are_antialigned(
+def test_is_antialigned_tolerance(
     perturbation: float,
     tolerance: float,
     expected_antialigned: bool,
     rng: np.random.Generator,
 ) -> None:
     """
-    Test that antialignment check correctly identifies or
-    rejects antialigned Connectors to within tolerance
+    Test that antialignment check correctly identifies
+    or rejects antialigned Connectors to within tolerance
     """
     conn = randomly_placed_connector(0, 1)
     conn_counter = conn.counterpart()
