@@ -257,7 +257,7 @@ class ConnectorAntialignmentStrategy(ABC):
         to_connector: Connector,
         *,
         defer_transform: Literal[False],
-        tailor_bond_length: bool,
+        tailor_bond_length: bool = False,
     ) -> None: ...
 
     @overload
@@ -267,7 +267,7 @@ class ConnectorAntialignmentStrategy(ABC):
         to_connector: Connector,
         *,
         defer_transform: Literal[True],
-        tailor_bond_length: bool,
+        tailor_bond_length: bool = False,
     ) -> RigidTransform: ...
 
     def antialign_one_sided(
@@ -359,6 +359,30 @@ class ConnectorAntialignmentStrategy(ABC):
             tailor_bond_length=tailor_bond_length,
         )
         return align_connector_new
+
+    @overload
+    def antialign_mutually(
+        self,
+        align_connector: Connector,
+        to_connector: Connector,
+        *,
+        defer_transform: Literal[False],
+        match_bond_length: bool = True,
+        dihedral_angle_rad: Optional[float] = None,
+        alignment_tolerance: float = 1e-6,
+    ) -> None: ...
+
+    @overload
+    def antialign_mutually(
+        self,
+        align_connector: Connector,
+        to_connector: Connector,
+        *,
+        defer_transform: Literal[True],
+        match_bond_length: bool = True,
+        dihedral_angle_rad: Optional[float] = None,
+        alignment_tolerance: float = 1e-6,
+    ) -> tuple[RigidTransform, RigidTransform]: ...
 
     def antialign_mutually(
         self,
