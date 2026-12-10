@@ -343,6 +343,64 @@ class Connector(RigidlyTransformable):
         )
 
     # Comparison methods
+    ## Geometric comparison
+    # DEV: you may have the impulse to move this into connection.alignment;
+    # understand that this would introduce an otherwise-unnecessary circular dependency
+    def is_antialigned(self, other: "Connector", within: float = 1e-6) -> bool:
+        """
+        Whether the Connector "other" is anti-aligned with Connector "self",
+        i.e. whether the anchor of self is within some cutoff distance of the
+        linker of other, and vice-versa (with the same tolerance for both)
+
+        This check is commutative, i.e. Ca.is_antialigned(Cb) == Cb.is_antialigned(Cb)
+
+        Parameters
+        ----------
+        self: Connector
+            The Connector being checked for antialignment
+        other: Connector
+            The other Connector being checked for antialignment
+        within: float, default 1E-6
+            Absolute tolerance for distance between both Connectors' positions
+            Can be thought of as the radius of bounding spheres around the
+            positions on each attachment point, resembling a dumbell
+
+        Returns
+        -------
+        are_antialigned: bool
+            Whether the pair of Connectors are antialigned within the chosen tolerance
+        """
+        return compare_optional_positions(
+            self.anchor.position,
+            other.linker.position,
+            radius=within,
+        ) and compare_optional_positions(
+            self.linker.position,
+            other.anchor.position,
+            radius=within,
+        )
+
+    def is_antiparallel(self, other: "Connector", within: float = 1e-6) -> bool:
+        """Whether the bond vector of this Connector points at the anchor of other"""
+        similarity: float = np.dot(
+            self.unit_bond_vector,
+            # order of subtraction guarantees same direction, precludes -1.0
+            normalized(other.anchor.position - self.anchor.position),
+        )
+
+        return np.allclose(similarity, 1.0, atol=within)
+
+    def coincides_with(self, other: "Connector") -> bool:
+        """Whether this Connector overlaps spatially with another Connector"""
+        return (  # TODO: set atol/rtol for float vector comparison
+            compare_optional_positions(self.anchor.position, other.anchor.position)
+            and compare_optional_positions(self.linker.position, other.linker.position)
+            and compare_optional_positions(
+                self._tangent_position, other._tangent_position
+            )
+        )
+
+    ## Compatiblility comparison
     def bondable_with(self, other: "Connector") -> bool:
         """Whether this Connector is bondable with another Connector instance"""
         if not isinstance(other, Connector):
@@ -381,52 +439,6 @@ class Connector(RigidlyTransformable):
                     f"Connector can only be bonded to other Connectors or "
                     f"collection of Connectors, not with object of type {type(other)}"
                 )
-
-    # DEV: you may have the impulse to move this into connection.alignment;
-    # understand that this would introduce an otherwise-unnecessary circular dependency
-    def is_antialigned(self, other: "Connector", within: float = 1e-6) -> bool:
-        """
-        Whether the Connector "other" is anti-aligned with Connector "self",
-        i.e. whether the anchor of self is within some cutoff distance of the
-        linker of other, and vice-versa (with the same tolerance for both)
-
-        This check is commutative, i.e. Ca.is_antialigned(Cb) == Cb.is_antialigned(Cb)
-
-        Parameters
-        ----------
-        self: Connector
-            The Connector being checked for antialignment
-        other: Connector
-            The other Connector being checked for antialignment
-        within: float, default 1E-6
-            Absolute tolerance for distance between both Connectors' positions
-            Can be thought of as the radius of bounding spheres around the
-            positions on each attachment point, resembling a dumbell
-
-        Returns
-        -------
-        are_antialigned: bool
-            Whether the pair of Connectors are antialigned within the chosen tolerance
-        """
-        return compare_optional_positions(
-            self.anchor.position,
-            other.linker.position,
-            radius=within,
-        ) and compare_optional_positions(
-            self.linker.position,
-            other.anchor.position,
-            radius=within,
-        )
-
-    def coincides_with(self, other: "Connector") -> bool:
-        """Whether this Connector overlaps spatially with another Connector"""
-        return (  # TODO: set atol/rtol for float vector comparison
-            compare_optional_positions(self.anchor.position, other.anchor.position)
-            and compare_optional_positions(self.linker.position, other.linker.position)
-            and compare_optional_positions(
-                self._tangent_position, other._tangent_position
-            )
-        )
 
     def resembles(self, other: "Connector") -> bool:
         """

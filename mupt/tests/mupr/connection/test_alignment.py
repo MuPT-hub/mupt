@@ -8,7 +8,7 @@ from numpy.testing import assert_allclose
 from scipy.spatial.transform import Rotation, RigidTransform
 
 from . import randomly_placed_connector
-from mupt.geometry.measure import compare_optional_positions, normalized
+from mupt.geometry.measure import compare_optional_positions
 from mupt.geometry.coordinates.directions import random_unit_vector, random_tangent
 
 from mupt.mupr.connection.connectors import AttachmentPoint, Connector
@@ -88,17 +88,8 @@ class TestAntialignment:
         conn_a = randomly_placed_connector(0, 1)
         conn_b = randomly_placed_connector(1, 0)
 
-        alignment.antialign_one_sided(
-            conn_b, to_connector=conn_a, match_bond_length=False
-        )
-
-        similarity: float = np.dot(
-            conn_b.unit_bond_vector,
-            # order of subtraction guarantees same direction, precludes -1.0
-            normalized(conn_a.anchor.position - conn_b.anchor.position),
-        )
-
-        assert_allclose(similarity, 1.0)
+        alignment.antialign_one_sided(conn_b, to_connector=conn_a)
+        assert conn_b.is_antiparallel(conn_a)
 
     def test_antialignment_one_sided_bond_match(
         self, alignment: ConnectorAntialignmentStrategy
