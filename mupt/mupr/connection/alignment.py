@@ -7,9 +7,8 @@ import logging
 
 LOGGER = logging.getLogger(__name__)
 
-from typing import Generator, Optional
+from typing import Literal, Optional, overload
 from abc import ABC, abstractmethod
-from contextlib import contextmanager
 
 from numpy.linalg import norm
 from scipy.spatial.transform import Rotation, RigidTransform
@@ -251,37 +250,31 @@ class ConnectorAntialignmentStrategy(ABC):
         """
         ...
 
-    @contextmanager
-    def _antialignment_one_sided(
+    @overload
+    def antialign_one_sided(
         self,
         align_connector: Connector,
         to_connector: Connector,
         *,
-        roll_back_transform: bool,
+        roll_back_transform: Literal[False],
         tailor_bond_length: bool,
-    ) -> Generator[RigidTransform, None, None]:
-        """Apply an alignment and optionally undo its rigid motion on exit."""
-        transformation = self.antialignment_transformation(
-            align_connector, to_connector=to_connector
-        )
-        align_connector.rigidly_transform(transformation)
-        try:
-            if tailor_bond_length:
-                self.tailor_bond_length(
-                    align_connector=align_connector,
-                    to_connector=to_connector,
-                )
-            yield transformation
-        finally:
-            # TB TODO: rather than inverting, just don;t apply in the first place
-            # ensure bond-length adjustment behavior has clear, documented interaction
-            if roll_back_transform:
-                align_connector.rigidly_transform(transformation.inv())
+    ) -> None: ...
+
+    @overload
+    def antialign_one_sided(
+        self,
+        align_connector: Connector,
+        to_connector: Connector,
+        *,
+        roll_back_transform: Literal[True],
+        tailor_bond_length: bool,
+    ) -> RigidTransform: ...
 
     def antialign_one_sided(
         self,
         align_connector: Connector,
         to_connector: Connector,
+        *,
         roll_back_transform: bool = False,
         tailor_bond_length: bool = False,
     ) -> Optional[RigidTransform]:
@@ -331,14 +324,20 @@ class ConnectorAntialignmentStrategy(ABC):
 
             Useful for transforming attached bodies & avoiding a local double-transform
         """
-        with self._antialignment_one_sided(
-            align_connector,
-            to_connector=to_connector,
-            roll_back_transform=roll_back_transform,
-            tailor_bond_length=tailor_bond_length,
-        ) as transformation:
-            if roll_back_transform:
-                return transformation
+        if tailor_bond_length:
+            # TB: include logger message?
+            self.tailor_bond_length(
+                align_connector=align_connector,
+                to_connector=to_connector,
+            )
+
+        transformation = self.antialignment_transformation(
+            align_connector, to_connector=to_connector
+        )
+
+        if roll_back_transform:
+            return transformation
+        align_connector.rigidly_transform(transformation)  # implicit else + None return
 
     def antialigned_one_sided(
         self,
@@ -365,7 +364,9 @@ class ConnectorAntialignmentStrategy(ABC):
         self,
         align_connector: Connector,
         to_connector: Connector,
+        *,
         roll_back_transform: bool = False,
+        match_bond_length: bool = True,
         dihedral_angle_rad: Optional[float] = None,
         alignment_tolerance: float = 1e-6,
     ) -> Optional[tuple[RigidTransform, RigidTransform]]:
@@ -412,46 +413,65 @@ class ConnectorAntialignmentStrategy(ABC):
         """
         # TB: may be more robust to do the "reverse" antalignment first (i.e. match
         # to_connector to align_connector). Skipping to avoid downstream breaks for now
-        with (
-            self._antialignment_one_sided(
+        if roll_back_transform:
+            align_connector_transform: RigidTransform = self.antialign_one_sided(
                 align_connector,
                 to_connector=to_connector,
-                tailor_bond_length=True,
-                roll_back_transform=roll_back_transform,
-            ) as align_connector_transform,
-            self._antialignment_one_sided(
+                tailor_bond_length=match_bond_length,
+                roll_back_transform=True,
+            )
+
+            aligned_connector: Connector = align_connector.copy()
+            self.antialign_one_sided(
+                aligned_connector,
+                to_connector=to_connector,
+                tailor_bond_length=match_bond_length,
+                roll_back_transform=False,
+            )
+
+            to_connector_transform: RigidTransform = self.antialign_one_sided(
                 to_connector,
-                to_connector=align_connector,
-                tailor_bond_length=True,
-                roll_back_transform=roll_back_transform,
-            ) as to_connector_transform,
-        ):
+                to_connector=aligned_connector,
+                tailor_bond_length=match_bond_length,
+                roll_back_transform=True,
+            )
+
             if dihedral_angle_rad is not None:
                 dihedral_rotator = ConnectorDihedralRotator(alignment_tolerance)
-
-                if not roll_back_transform:
-                    dihedral_rotator.assign_dihedral(
-                        align_connector,
-                        to_connector,
+                dihedral_transform: RigidTransform = (
+                    dihedral_rotator.dihedral_assignment_transform(
+                        align_connector=align_connector,
+                        to_connector=to_connector,
                         dihedral_angle_rad=dihedral_angle_rad,
                     )
-                # if rolling back, append dihedral transform to
-                # alignment transform without actually applying it
-                else:
-                    dihedral_transform: RigidTransform = (
-                        dihedral_rotator.dihedral_assignment_transform(
-                            align_connector=align_connector,
-                            to_connector=to_connector,
-                            dihedral_angle_rad=dihedral_angle_rad,
-                        )
-                    )
+                )
 
-                    align_connector_transform = (
-                        dihedral_transform * align_connector_transform
-                    )
+                align_connector_transform = (
+                    dihedral_transform * align_connector_transform
+                )
 
-        if roll_back_transform:
             return align_connector_transform, to_connector_transform
+        else:  # not strictly necessary else, but nice to be explicit
+            self.antialign_one_sided(
+                align_connector,
+                to_connector=to_connector,
+                tailor_bond_length=match_bond_length,
+                roll_back_transform=False,
+            )
+            self.antialign_one_sided(
+                to_connector,
+                to_connector=align_connector,
+                tailor_bond_length=match_bond_length,
+                roll_back_transform=False,
+            )
+
+            if dihedral_angle_rad is not None:
+                dihedral_rotator = ConnectorDihedralRotator(alignment_tolerance)
+                dihedral_rotator.assign_dihedral(
+                    align_connector=align_connector,
+                    to_connector=to_connector,
+                    dihedral_angle_rad=dihedral_angle_rad,
+                )
 
     # TODO: also add antialigned_mutually? TB - unclear if/when this is necessary
 
