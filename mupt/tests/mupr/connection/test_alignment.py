@@ -215,7 +215,7 @@ class TestAntialignment:
             conn_a.anchor.position,
         )
 
-    def test_antialignment_one_sided_with_rollback(
+    def test_antialignment_one_sided_with_deferred_transform(
         self,
         alignment: ConnectorAntialignmentStrategy,
     ) -> None:
@@ -265,7 +265,7 @@ class TestAntialignment:
         transform_actual = alignment.antialign_one_sided(
             align_connector=conn_b,
             to_connector=conn_a,
-            roll_back_transform=True,
+            defer_transform=True,
             tailor_bond_length=False,
         )
 
@@ -317,7 +317,7 @@ class TestAntialignment:
 
         assert conn_a.is_antialigned(conn_b)
 
-    def test_antialignment_mutual_with_rollback(
+    def test_antialignment_mutual_with_deferred_transform(
         self, alignment: ConnectorAntialignmentStrategy
     ) -> None:
         """Replaying the returned transforms reproduces direct mutual alignment."""
@@ -333,9 +333,7 @@ class TestAntialignment:
         alignment.antialign_mutually(direct_a, direct_b)
         assert direct_a.is_antialigned(direct_b)
 
-        transforms = alignment.antialign_mutually(
-            conn_a, conn_b, roll_back_transform=True
-        )
+        transforms = alignment.antialign_mutually(conn_a, conn_b, defer_transform=True)
         assert transforms is not None
         assert_allclose(conn_a.anchor.position, [0.0, 0.0, 0.0], atol=1e-8)
         assert_allclose(conn_b.anchor.position, [3.0, 0.0, 0.0], atol=1e-8)

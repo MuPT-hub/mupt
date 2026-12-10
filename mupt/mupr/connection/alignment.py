@@ -256,7 +256,7 @@ class ConnectorAntialignmentStrategy(ABC):
         align_connector: Connector,
         to_connector: Connector,
         *,
-        roll_back_transform: Literal[False],
+        defer_transform: Literal[False],
         tailor_bond_length: bool,
     ) -> None: ...
 
@@ -266,7 +266,7 @@ class ConnectorAntialignmentStrategy(ABC):
         align_connector: Connector,
         to_connector: Connector,
         *,
-        roll_back_transform: Literal[True],
+        defer_transform: Literal[True],
         tailor_bond_length: bool,
     ) -> RigidTransform: ...
 
@@ -275,7 +275,7 @@ class ConnectorAntialignmentStrategy(ABC):
         align_connector: Connector,
         to_connector: Connector,
         *,
-        roll_back_transform: bool = False,
+        defer_transform: bool = False,
         tailor_bond_length: bool = False,
     ) -> Optional[RigidTransform]:
         """
@@ -299,7 +299,7 @@ class ConnectorAntialignmentStrategy(ABC):
             The Connector which align_connector is being antialigned to
             This Connector will NOT be adulterated in any way during this
             process,regardless of which (if any) of the 3 steps are performed
-        roll_back_transform: bool, default False
+        defer_transform: bool, default False
             Flag which dictates whether to undo the rigid transformation
             applied to align_connector after bond lengths have been matched
 
@@ -319,7 +319,7 @@ class ConnectorAntialignmentStrategy(ABC):
         Returns
         -------
         antialignment_transformation: Optional[RigidTransform]
-            If roll_back_transform=True, returns that rigid transformation that
+            If defer_transform=True, returns that rigid transformation that
             WOULD HAVE BEEN applied in the first step; otherwise return None
 
             Useful for transforming attached bodies & avoiding a local double-transform
@@ -335,7 +335,7 @@ class ConnectorAntialignmentStrategy(ABC):
             align_connector, to_connector=to_connector
         )
 
-        if roll_back_transform:
+        if defer_transform:
             return transformation
         align_connector.rigidly_transform(transformation)  # implicit else + None return
 
@@ -355,7 +355,7 @@ class ConnectorAntialignmentStrategy(ABC):
         self.antialign_one_sided(
             align_connector_new,
             to_connector=to_connector,
-            roll_back_transform=False,  # copy sidesteps worry about moving original
+            defer_transform=False,  # copy sidesteps worry about moving original
             tailor_bond_length=tailor_bond_length,
         )
         return align_connector_new
@@ -365,7 +365,7 @@ class ConnectorAntialignmentStrategy(ABC):
         align_connector: Connector,
         to_connector: Connector,
         *,
-        roll_back_transform: bool = False,
+        defer_transform: bool = False,
         match_bond_length: bool = True,
         dihedral_angle_rad: Optional[float] = None,
         alignment_tolerance: float = 1e-6,
@@ -383,7 +383,7 @@ class ConnectorAntialignmentStrategy(ABC):
         to_connector: Connector
             Connector which is initially alaigned to, and which is then antialigned
             one-sidedly to the first Connector after the first is antialigned
-        roll_back_transform: bool=False
+        defer_transform: bool=False
             Whether to undo both rigid transformations after the pair has been
             aligned and return them in connector order. Bond length adjustments
             are retained.
@@ -406,34 +406,35 @@ class ConnectorAntialignmentStrategy(ABC):
         Returns
         -------
         antialignment_transformations: Optional[tuple[RigidTransform, RigidTransform]]
-            If roll_back_transform=True, returns that rigid transformations that
+            If defer_transform=True, returns that rigid transformations that
             WOULD HAVE BEEN applied to align_connector and to_connector, in that order
 
             Useful for transforming attached bodies & avoiding a local double-transform
         """
         # TB: may be more robust to do the "reverse" antalignment first (i.e. match
         # to_connector to align_connector). Skipping to avoid downstream breaks for now
-        if roll_back_transform:
+        if defer_transform:
             align_connector_transform: RigidTransform = self.antialign_one_sided(
                 align_connector,
                 to_connector=to_connector,
                 tailor_bond_length=match_bond_length,
-                roll_back_transform=True,
+                defer_transform=True,
             )
 
+            # simulate transform over copy to give to_connector something to work with
             aligned_connector: Connector = align_connector.copy()
             self.antialign_one_sided(
                 aligned_connector,
                 to_connector=to_connector,
                 tailor_bond_length=match_bond_length,
-                roll_back_transform=False,
+                defer_transform=False,
             )
 
             to_connector_transform: RigidTransform = self.antialign_one_sided(
                 to_connector,
                 to_connector=aligned_connector,
                 tailor_bond_length=match_bond_length,
-                roll_back_transform=True,
+                defer_transform=True,
             )
 
             if dihedral_angle_rad is not None:
@@ -456,13 +457,13 @@ class ConnectorAntialignmentStrategy(ABC):
                 align_connector,
                 to_connector=to_connector,
                 tailor_bond_length=match_bond_length,
-                roll_back_transform=False,
+                defer_transform=False,
             )
             self.antialign_one_sided(
                 to_connector,
                 to_connector=align_connector,
                 tailor_bond_length=match_bond_length,
-                roll_back_transform=False,
+                defer_transform=False,
             )
 
             if dihedral_angle_rad is not None:
