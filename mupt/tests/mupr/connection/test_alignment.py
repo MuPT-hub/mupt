@@ -260,6 +260,27 @@ class TestDihedralRotation:
         ):
             dihedral_rotator._precondition_dihedral(conn_a, conn_b)
 
+    def test_dihedral_taring(
+        self,
+        dihedral_rotator: ConnectorDihedralRotator,
+    ) -> None:
+        """Test that taring dihedral angle does in fact result in 0.0 measured angle"""
+        conn_a: Connector = randomly_placed_connector(assign_tangent=True)
+        conn_b: Connector = conn_a.counterpart()
+
+        transform = dihedral_rotator.dihedral_taring_transform(
+            conn_b,
+            to_connector=conn_a,
+            suppress_precondition=False,
+        )
+
+        conn_b.rigidly_transform(transform)
+        assert_allclose(
+            1.0,  # = cos(0.0)
+            np.dot(conn_a.unit_normal_vector, conn_b.unit_normal_vector),
+            atol=1e-12,  # DEV: this epsilon may need adjustment
+        )
+
     @pytest.mark.parametrize("dihedral_angle_increment_rad", example_dihedral_angles())
     def test_dihedral_increment(
         self,
