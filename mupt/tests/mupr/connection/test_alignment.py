@@ -281,6 +281,28 @@ class TestDihedralRotation:
             atol=1e-12,  # DEV: this epsilon may need adjustment
         )
 
+    def test_dihedral_taring_with_opposite_normals(
+        self, dihedral_rotator: ConnectorDihedralRotator
+    ) -> None:
+        """A half-turn about the bond axis tares exactly opposite normals."""
+        conn_a = Connector(
+            anchor=AttachmentPoint(position=np.array([1.0, 2.0, 3.0])),
+            linker=AttachmentPoint(position=np.array([1.0, 2.0, 4.0])),
+        )
+        conn_a.tangent_vector = np.array([1.0, 0.0, 0.0])
+        conn_b = conn_a.counterpart()
+        conn_b.tangent_vector = conn_a.tangent_vector
+        assert conn_b.is_antialigned(conn_a)
+        assert_allclose(conn_b.unit_normal_vector, -conn_a.unit_normal_vector)
+
+        transform = dihedral_rotator.dihedral_taring_transform(conn_b, conn_a)
+        conn_b.rigidly_transform(transform)
+
+        assert conn_b.is_antialigned(conn_a)
+        assert_allclose(
+            conn_b.unit_normal_vector, conn_a.unit_normal_vector, atol=1e-12
+        )
+
     @pytest.mark.parametrize("dihedral_angle_increment_rad", example_dihedral_angles())
     def test_dihedral_increment(
         self,
@@ -496,6 +518,56 @@ class TestAntialignment:
             conn.rigidly_transform(transform)
             assert_allclose(conn.anchor.position, direct.anchor.position, atol=1e-8)
             assert_allclose(conn.linker.position, direct.linker.position, atol=1e-8)
+
+    @pytest.mark.parametrize(
+        "defer_transform", (False, True), ids=("in-place", "deferred")
+    )
+    @pytest.mark.parametrize(
+        "fail_during_taring", (False, True), ids=("missing-plane", "taring-error")
+    )
+    def test_mutual_dihedral_failure_preserves_geometry(
+        self,
+        alignment: ConnectorAntialignmentStrategy,
+        defer_transform: bool,
+        fail_during_taring: bool,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """A dihedral error leaves both connectors at their original geometry."""
+        conn_a = Connector(
+            anchor=AttachmentPoint(position=np.array([0.0, 0.0, 0.0])),
+            linker=AttachmentPoint(position=np.array([0.0, 0.0, 1.0])),
+        )
+        conn_a.tangent_vector = np.array([1.0, 0.0, 0.0])
+        conn_b = Connector(
+            anchor=AttachmentPoint(position=np.array([3.0, 0.0, 0.0])),
+            linker=AttachmentPoint(position=np.array([3.0, 2.0, 0.0])),
+        )
+        expected_error = "undefined dihedral planes"
+        if fail_during_taring:
+            conn_b.tangent_vector = np.array([1.0, 0.0, 0.0])
+            expected_error = "dihedral taring failed"
+
+            def fail_taring(
+                _rotator: ConnectorDihedralRotator,
+                align_connector: Connector,
+                to_connector: Connector,
+                **_kwargs: bool,
+            ) -> RigidTransform:
+                assert align_connector.is_antialigned(to_connector)
+                raise ConnectorAntialignmentError("dihedral taring failed")
+
+            monkeypatch.setattr(
+                ConnectorDihedralRotator, "dihedral_taring_transform", fail_taring
+            )
+
+        original_a, original_b = conn_a.copy(), conn_b.copy()
+        with pytest.raises(ConnectorAntialignmentError, match=expected_error):
+            alignment.antialign_mutually(
+                conn_a, conn_b, defer_transform=defer_transform, dihedral_angle_rad=0.0
+            )
+
+        assert conn_a.coincides_with(original_a)
+        assert conn_b.coincides_with(original_b)
 
     @pytest.mark.parametrize("dihedral_angle_rad", example_dihedral_angles())
     def test_antialignment_with_dihedral_assignment(
