@@ -7,9 +7,12 @@ from networkx import Graph
 from rdkit import Chem
 from rdkit.Chem import AllChem
 
-from mupt.mupr.primitives.predicates import is_simple
+from mupt.mupr.primitives.predicates import is_atom, is_simple
+from mupt.mupr.primitives.roles import PrimitiveRole
+from mupt.interfaces.smiles import primitive_from_smiles
 from mupt.interfaces.rdkit.importers import primitive_from_rdkit, saamr_primitive_from_rdkit
 from mupt.interfaces.rdkit.exporters import _molecules, _molecule_owner, primitive_to_rdkit, primitive_to_rdkit_mols
+from mupt.tests.interfaces.conftest import saamr_segment, saamr_universe
 
 
 #region Molecules
@@ -49,11 +52,11 @@ def test_mols_labelled_by_owner():
     assert [mol.GetProp("_Name") for mol in primitive_to_rdkit_mols(root)] == [child.label for child in root.children]
 
 
-#region No residue info
+#region Without SAAMR information
 def test_writes_no_residue_info():
-    """Even a SAAMR hierarchy exports without residue info (or residue props) from the plain exporter"""
+    """With SAAMR information off, even a SAAMR hierarchy exports without residue info (or residue props)"""
     universe = saamr_primitive_from_rdkit(Chem.AddHs(Chem.MolFromSequence("AG"), addResidueInfo=True))
-    mol = primitive_to_rdkit(universe)
+    mol = primitive_to_rdkit(universe, saamr="off")
 
     assert all(atom.GetMonomerInfo() is None for atom in mol.GetAtoms())
     assert not any(prop.startswith("mupt_residue") for atom in mol.GetAtoms() for prop in atom.GetPropNames())
@@ -72,3 +75,48 @@ def test_conformer_only_with_positions():
     def sorted_rows(positions: np.ndarray) -> np.ndarray:
         return positions[np.lexsort(positions.T[::-1])]
     assert np.allclose(sorted_rows(out.GetConformer().GetPositions()), sorted_rows(mol.GetConformer(conformer_idx).GetPositions()))
+
+
+#region Chemistry
+# GG: ported from the legacy exporter's tests (issue #31: https://github.com/MuPT-hub/mupt/issues/31),
+# for both the plain and the SAAMR (role-aware) paths, which should export identical chemistry
+HETEROAROMATICS = [
+    ("mid_thiophene", "*-[C:1]1=C-C=[C:2](-S-1)-*"),
+    ("mid_pyrrole", "*-[C:1]1=C-C=[C:2](-[NH]-1)-*"),
+    ("mid_pyromellitimide", "*-[N:1]1C(=O)c2c(C(=O)1)cc3c(c2)C(=O)[N:2](C(=O)3)-*"),
+]
+
+def _monomer(label: str, smiles: str, saamr: bool):
+    """A monomer from SMILES with two linkers; if `saamr`, made the sole residue of a SAAMR universe"""
+    residue = primitive_from_smiles(smiles, ensure_explicit_Hs=True, label=label)
+    if not saamr:
+        return residue, residue
+
+    residue.role = PrimitiveRole.RESIDUE
+    for atom in residue.children:
+        atom.role = PrimitiveRole.PARTICLE
+    return residue, saamr_universe(saamr_segment(residue))
+
+@pytest.mark.parametrize("saamr", [False, True], ids=["plain", "saamr"])
+@pytest.mark.parametrize("label, smiles", HETEROAROMATICS, ids=[label for label, _ in HETEROAROMATICS])
+def test_exports_heterocyclic_aromatics(label: str, smiles: str, saamr: bool):
+    """Every atom and bond is exported, plus a "*" linker (and its bond) per free Connector"""
+    residue, root = _monomer(label, smiles, saamr)
+    (mol,) = primitive_to_rdkit_mols(root, saamr="require" if saamr else "off")
+
+    n_linkers = 2
+    assert mol.GetNumAtoms() == len(residue.leaves) + n_linkers
+    assert mol.GetNumBonds() == residue.cross_section(is_atom).number_of_edges() + n_linkers
+
+@pytest.mark.parametrize("saamr", [False, True], ids=["plain", "saamr"])
+def test_preserves_valid_thiophene_chemistry(saamr: bool):
+    """Heteroaromatic thiophene exports remain RDKit-sanitizable, with aromaticity and valences intact"""
+    _, root = _monomer("mid_thiophene", "*-[C:1]1=C-C=[C:2](-S-1)-*", saamr)
+    mol = primitive_to_rdkit(root, saamr="require" if saamr else "off")
+    Chem.SanitizeMol(mol)
+
+    assert [atom.GetAtomicNum() for atom in mol.GetAtoms()].count(0) == 2
+    assert any(bond.GetIsAromatic() for bond in mol.GetBonds())
+    sulfur = next(atom for atom in mol.GetAtoms() if atom.GetSymbol() == "S")
+    assert sulfur.GetTotalValence() == 2
+

@@ -1,4 +1,5 @@
 """Tests for importing RDKit Mols carrying residue info (AtomMonomerInfo) as SAAMR Primitive hierarchies"""
+# ruff: noqa: D103 ("undocumented public function")
 
 import random
 
@@ -11,14 +12,12 @@ from rdkit.Chem.rdchem import Mol
 from mupt.mupr.primitives.root import RootPrimitive
 from mupt.mupr.primitives.roles import PrimitiveRole
 from mupt.mupr.primitives.predicates import is_atom
-from mupt.interfaces._shared.saamr import (
-    RESIDUE_NAME_KEY,
-    RESIDUE_NUMBER_KEY,
-    CHAIN_ID_KEY,
-    ATOM_NAME_KEY,
-    is_saamr_role_hierarchy,
-)
+from mupt.interfaces.saamr import is_saamr_role_hierarchy
+from mupt.interfaces.rdkit import components_in, importers
+from mupt.interfaces.rdkit.metadata import ATOM_NAME, CHAIN_ID, MONOMER_CLASS, RESIDUE_NAME
+from mupt.interfaces.saamr import MetadataLabelAlias
 from mupt.interfaces.rdkit.importers import saamr_primitive_from_rdkit
+from mupt.interfaces.rdkit.exporters import primitive_to_rdkit_mols
 
 
 #region Helpers
@@ -45,32 +44,39 @@ def _residue_summary(universe: RootPrimitive) -> list[list[tuple[str, int]]]:
 
 
 #region Hierarchy
-AGA_SUMMARY = [[("ALA1", 11), ("GLY2", 7), ("ALA3", 12)]]
+AGA_SUMMARY = [[("ALA", 11), ("GLY", 7), ("ALA", 12)]]
 
 def test_peptide_hierarchy() -> None:
-    """Residues, roles, and residue metadata come out as expected; no atoms or bonds are lost"""
+    """Roles and residues come out as expected, each level labelled by its own name; no atoms or bonds are lost"""
     mol = _peptide("AGA")
     universe = saamr_primitive_from_rdkit(mol)
 
     assert is_saamr_role_hierarchy(universe)
     assert universe.role == PrimitiveRole.UNIVERSE.value
+    # N.B.: the two ALA residues share a name, but are kept apart by residue number during import
     assert _residue_summary(universe) == AGA_SUMMARY
 
     (segment,) = universe.children
     assert (segment.label, segment.role) == ("A", PrimitiveRole.SEGMENT.value)
-    gly = segment.children[1]
-    assert gly.role == PrimitiveRole.RESIDUE.value
-    assert (gly.metadata[RESIDUE_NAME_KEY], gly.metadata[RESIDUE_NUMBER_KEY], gly.metadata[CHAIN_ID_KEY]) == ("GLY", 2, "A")
+    assert all(residue.role == PrimitiveRole.RESIDUE.value for residue in segment.children)
 
     xsec = universe.cross_section(predicate=is_atom)
     assert (xsec.number_of_nodes(), xsec.number_of_edges()) == (mol.GetNumAtoms(), mol.GetNumBonds())
+
+def test_no_indices_stored() -> None:
+    """Residue numbers (and other index-like data) only tell residues apart on import; none are stored"""
+    universe = saamr_primitive_from_rdkit(_peptide("AGA"))
+
+    assert all(not residue.metadata for residue in universe.children[0].children)
+    # N.B.: atoms keep only RDKit's own atom props (here, "isImplicit" on hydrogens added by AddHs)
+    assert all(set(atom.metadata) <= {"isImplicit"} for atom in universe.leaves)
 
 def test_hydrogens_without_info_inherit_from_neighbors() -> None:
     """Hydrogens added without residue info are assigned to their heavy atom's residue"""
     assert _residue_summary(saamr_primitive_from_rdkit(_peptide("AGA", add_residue_info=False))) == AGA_SUMMARY
 
 def test_multiple_chains() -> None:
-    """Each chain becomes a segment, with residue numbers and chain IDs preserved and residue labels chain-prefixed"""
+    """Each chain becomes a segment labelled by its chain ID, with residues labelled by name alone"""
     mol = Chem.CombineMols(
         _set_chain(_peptide("AG"), "A", first_number=101),
         _set_chain(_peptide("G"), "B", first_number=1),
@@ -78,8 +84,15 @@ def test_multiple_chains() -> None:
     universe = saamr_primitive_from_rdkit(mol)
 
     assert [segment.label for segment in universe.children] == ["A", "B"]
-    assert _residue_summary(universe) == [[("A:ALA101", 11), ("A:GLY102", 9)], [("B:GLY1", 10)]]
-    assert universe.children[0].children[1].metadata[RESIDUE_NUMBER_KEY] == 102
+    assert _residue_summary(universe) == [[("ALA", 11), ("GLY", 9)], [("GLY", 10)]]
+
+def test_segment_without_chain_labelled_by_smiles() -> None:
+    """A molecule whose residues aren't all of one named chain is labelled by its SMILES instead"""
+    universe = saamr_primitive_from_rdkit(_set_chain(_peptide("G"), "", first_number=1))
+    (segment,) = universe.children
+
+    assert segment.label != ""
+    assert Chem.MolFromSmiles(segment.label) is not None
 
 def test_scattered_residue_atoms_are_grouped() -> None:
     """Atoms of a residue are grouped together regardless of their order in the Mol"""
@@ -90,12 +103,24 @@ def test_scattered_residue_atoms_are_grouped() -> None:
     universe = saamr_primitive_from_rdkit(Chem.RenumberAtoms(mol, new_order))
     assert sorted(_residue_summary(universe)[0]) == sorted(AGA_SUMMARY[0])
 
-def test_atom_names_stored_stripped() -> None:
-    """Atom names are stored on particles without PDB whitespace padding"""
+def test_atom_names_are_labels() -> None:
+    """Atom names are the atoms' labels, without PDB whitespace padding"""
     universe = saamr_primitive_from_rdkit(_peptide("G"))
-    atom_names = {atom.metadata.get(ATOM_NAME_KEY) for atom in universe.leaves}
+    atom_names = {atom.label for atom in universe.leaves}
+
     assert {"N", "CA", "C", "O"} <= atom_names
-    assert all(name == name.strip() for name in atom_names if name is not None)
+    assert all(name == name.strip() for name in atom_names)
+
+def test_monomer_class_imported() -> None:
+    """A residue's monomer class is kept as metadata (only when not the default)"""
+    mol = _peptide("G")
+    for atom in mol.GetAtoms():
+        info = atom.GetMonomerInfo()
+        info.SetMonomerClass("AA")
+        atom.SetMonomerInfo(info)
+    (residue,) = saamr_primitive_from_rdkit(mol).children[0].children
+
+    assert MONOMER_CLASS.read(residue) == "AA"
 
 
 #region Linkers and geometry
@@ -109,7 +134,7 @@ def test_linker_becomes_free_connector() -> None:
     universe = saamr_primitive_from_rdkit(mol)
     assert len(list(universe.leaves)) == mol.GetNumAtoms() - 1
 
-    nitrogen = next(atom for atom in universe.leaves if atom.metadata.get(ATOM_NAME_KEY) == "N")
+    nitrogen = next(atom for atom in universe.leaves if atom.label == "N")
     free_connectors = nitrogen.connections.connectors_free
     assert len(free_connectors) == 1
     assert free_connectors[0].linker.markers == {1}
@@ -147,3 +172,39 @@ def test_rejects_ambiguous_atom_without_info() -> None:
 
     with pytest.raises(ValueError, match=f"atom {bridge_idx}"):
         saamr_primitive_from_rdkit(rwmol.GetMol(), sanitize_frags=False)
+
+
+#region Label aliases
+def test_names_as_metadata_when_not_labels(monkeypatch: pytest.MonkeyPatch) -> None:
+    """With label aliases not writing to labels, names go to metadata and labels keep their fallbacks"""
+    monkeypatch.setattr(importers, "ATOM_NAME", MetadataLabelAlias(ATOM_NAME.key, as_label=False))
+    monkeypatch.setattr(importers, "CHAIN_ID", MetadataLabelAlias(CHAIN_ID.key, as_label=False))
+    monkeypatch.setattr(components_in, "RESIDUE_NAME", MetadataLabelAlias(RESIDUE_NAME.key, as_label=False))
+    universe = saamr_primitive_from_rdkit(_peptide("G"))
+    (segment,) = universe.children
+    (residue,) = segment.children
+    alias = MetadataLabelAlias(ATOM_NAME.key, as_label=False)
+    alpha_carbon = next(atom for atom in residue.children if alias.read(atom) == "CA")
+    nitrogen = next(atom for atom in residue.children if alias.read(atom) == "N")
+
+    assert segment.metadata[CHAIN_ID.key] == "A"
+    assert residue.metadata[RESIDUE_NAME.key] == "GLY"
+    assert all(atom.label == atom.element.symbol for atom in residue.children)  # element symbols, as fallbacks
+    assert (alpha_carbon.label, alpha_carbon.metadata[ATOM_NAME.key]) == ("C", "CA")
+    # N.B.: a name equal to the label (here, the element symbol) isn't stored again in metadata
+    assert ATOM_NAME.key not in nitrogen.metadata
+
+def test_round_trip_with_names_as_metadata(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Names imported into metadata are read back on export (the exporter reads via the same aliases)"""
+    monkeypatch.setattr(importers, "ATOM_NAME", MetadataLabelAlias(ATOM_NAME.key, as_label=False))
+    monkeypatch.setattr(components_in, "RESIDUE_NAME", MetadataLabelAlias(RESIDUE_NAME.key, as_label=False))
+    mol = _peptide("AG")
+    (out,) = primitive_to_rdkit_mols(saamr_primitive_from_rdkit(mol))
+
+    def residue_keys(mol: Mol) -> list[tuple]:
+        return sorted(
+            (info.GetResidueName(), info.GetName().strip())
+                for info in (atom.GetMonomerInfo() for atom in mol.GetAtoms())
+        )
+    assert residue_keys(out) == residue_keys(mol)
+
