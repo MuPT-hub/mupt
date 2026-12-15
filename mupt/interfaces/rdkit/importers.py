@@ -19,12 +19,16 @@ from .components_in import (
     atom_radius_from_rdkit,
     connector_from_rdkit_atoms,
     connector_pair_from_rdkit_bond,
-    residue_info_from_rdkit,
+    ResidueKey,
+    SAAMR_ATOM_LABELLER,
+    atom_name_from_rdkit,
+    residue_data_from_rdkit,
 )
-from .._shared.saamr import (
-    ResidueInfo,
-    ATOM_NAME_KEY,
-    validate_saamr_role_hierarchy,
+from .metadata import ATOM_NAME, CHAIN_ID
+from ..saamr import (
+    LevelData,
+    SAAMRAtomEntry,
+    assemble_saamr_hierarchy,
 )
 
 from ...builders.heading import TraversalDirection
@@ -36,7 +40,6 @@ from ...chemistry.rdkit.linkers import is_linker
 from ...chemistry.conversion import rdkit_atom_to_element
 
 from ...mupr.primitives.primitive import SupportsChildren
-from ...mupr.primitives.roles import PrimitiveRole
 from ...mupr.primitives.root import RootPrimitive
 from ...mupr.primitives.composite import CompositePrimitive
 from ...mupr.primitives.simple.atomic import AtomicPrimitive
@@ -302,15 +305,15 @@ def primitive_from_rdkit(
 
 
 #region SAAMR import
-def _residue_infos_for_rdkit_component(
+def _residue_data_for_rdkit_component(
     rdmol_comp: Mol,
     atom_idxs: list[int],
-) -> tuple[dict[int, ResidueInfo], dict[int, str]]:
+) -> dict[int, tuple[ResidueKey, LevelData]]:
     """
-    Residue info (and atom names) for each of the given non-linker atoms of an RDKit Mol
+    The residue (key and data) of each of the given non-linker atoms of an RDKit Mol
 
     Atoms without AtomMonomerInfo of their own (e.g. hydrogens added
-    by a plain AddHs) inherit the info of their bonded non-linker neighbors,
+    by a plain AddHs) inherit the residue of their bonded non-linker neighbors,
     provided those neighbors carry their own info and all agree on it
 
     Raises
@@ -318,52 +321,41 @@ def _residue_infos_for_rdkit_component(
     ValueError
         If an atom without AtomMonomerInfo cannot be unambiguously assigned to a residue
     """
-    ## 1) Read info atoms carry themselves
-    infos: dict[int, ResidueInfo] = dict()
-    atom_names: dict[int, str] = dict()
+    ## 1) Read the residues atoms report themselves
+    residues: dict[int, tuple[ResidueKey, LevelData]] = dict()
     for atom_idx in atom_idxs:
-        info, atom_name = residue_info_from_rdkit(rdmol_comp.GetAtomWithIdx(atom_idx))
-        if info is not None:
-            infos[atom_idx] = info
-        if atom_name:
-            atom_names[atom_idx] = atom_name
+        if (residue := residue_data_from_rdkit(rdmol_comp.GetAtomWithIdx(atom_idx))) is not None:
+            residues[atom_idx] = residue
 
-    ## 2) Fall back on bonded neighbors' (own) info for atoms with none
-    # N.B.: only neighbors' OWN info is used, so assignment is independent of atom order
-    inherited: dict[int, ResidueInfo] = dict()
+    ## 2) Fall back on bonded neighbors' (own) residues for atoms with none
+    # N.B.: only neighbors' OWN residues are used, so assignment is independent of atom order
+    inherited: dict[int, tuple[ResidueKey, LevelData]] = dict()
     for atom_idx in atom_idxs:
-        if atom_idx in infos:
+        if atom_idx in residues:
             continue
 
         atom = rdmol_comp.GetAtomWithIdx(atom_idx)
-        nb_infos: set[ResidueInfo] = {
-            infos[nb_atom.GetIdx()]
+        # N.B.: keyed by residue key, which identifies a residue (and, unlike its data, is hashable)
+        nb_residues = {
+            residues[nb_atom.GetIdx()][0]: residues[nb_atom.GetIdx()]
                 for nb_atom in atom.GetNeighbors()
-                    if nb_atom.GetIdx() in infos
+                    if nb_atom.GetIdx() in residues
         }
-        if len(nb_infos) != 1:
+        if len(nb_residues) != 1:
             raise ValueError(
                 f"Cannot assign atom {atom_idx} ({atom.GetSymbol()}) to a residue: it has no AtomMonomerInfo "
-                f"and its bonded neighbors carry {len(nb_infos)} distinct residue infos (need exactly 1)"
+                f"and its bonded neighbors belong to {len(nb_residues)} distinct residues (need exactly 1)"
             )
-        inherited[atom_idx] = nb_infos.pop()
-    infos.update(inherited)
+        (inherited[atom_idx],) = nb_residues.values()
+    residues.update(inherited)
 
-    return infos, atom_names
-
-def _residue_label(info: ResidueInfo, prefix_chain: bool) -> str:
-    """Label for a residue Primitive, e.g. "ALA1", or "A:ALA1" if chain-prefixed"""
-    label = f"{info.name}{info.number}"
-    if prefix_chain:
-        label = f"{info.chain_id}:{label}"
-    return label
+    return residues
 
 def saamr_primitive_from_rdkit(
     rdmol: Mol,
     conformer_idx: Optional[int] = None,
     label: Optional[Hashable] = None,
     sanitize_frags: bool = True,
-    atom_labeller: AtomLabeller = DEFAULT_ATOM_LABELLER,
     markers_factory: MarkersFactory = DEFAULT_ATTACHABLES_FACTORY,
     connector_labeller: ConnectorLabeller = DEFAULT_CONNECTOR_LABELLER,
     smiles_writer_params: SmilesWriteParams = DEFAULT_SMILES_WRITE_PARAMS,
@@ -373,15 +365,16 @@ def saamr_primitive_from_rdkit(
     from an RDKit Mol whose atoms carry residue info (AtomMonomerInfo), e.g. as read from
     a PDB file, built by MolFromSequence, or protonated by AddHs(addResidueInfo=True)
 
-    Each connected molecule becomes a segment, within which atoms are grouped into
-    residues by their residue info (in order of first appearance); residue info
-    is stored in each residue's metadata, and atom names in each particle's metadata
+    Each connected molecule becomes a segment, within which atoms are grouped into residues
+    (in order of first appearance) by chain ID, residue number, insertion code, and residue name.
+    Each level owns only its own name, written via the label aliases in `rdkit.metadata` (by default,
+    as its label): atoms their atom name (ATOM_NAME, over an element symbol label), residues their
+    residue name (RESIDUE_NAME), and segments their chain ID (CHAIN_ID; segments whose residues aren't
+    all of one named chain are instead labelled by the molecule's SMILES). Residue numbers and insertion
+    codes only tell residues apart here; they are not stored, as residues are numbered on export.
+    Residues also keep their MONOMER_CLASS, and segments the molecule's props, as metadata
 
     For Mols without residue info, use primitive_from_rdkit instead
-
-    N.B.: insertion codes (only on RDKit's PDB-specific AtomPDBResidueInfo) are dropped,
-    so residues differing ONLY by insertion code (e.g. PDB residues 52 and 52A) are merged
-    into one residue; see the TODO on ResidueInfo
 
     Parameters
     ----------
@@ -394,8 +387,6 @@ def saamr_primitive_from_rdkit(
         A label for the universe Primitive
     sanitize_frags : bool, default True
         Whether to sanitize each molecule after splitting the Mol into molecules
-    atom_labeller : Callable[[Chem.Atom], Hashable], default DEFAULT_ATOM_LABELLER
-        Method to label each atom
     markers_factory : MarkersFactory, default DEFAULT_ATTACHABLES_FACTORY
         Method to assign markers to the Connectors along each bond
     connector_labeller : ConnectorLabeller, default DEFAULT_CONNECTOR_LABELLER
@@ -421,92 +412,48 @@ def saamr_primitive_from_rdkit(
             "use primitive_from_rdkit to import Mols without residues"
         )
 
-    ## 2) Split into molecules (each of which becomes a segment), building
-    # atoms (with paired Connectors) and assigning residue info for each
-    fragment_data: list[tuple[Mol, dict[int, AtomicPrimitive], dict[int, ResidueInfo], dict[int, str]]] = []
-    for fragment in GetMolFrags(rdmol, asMols=True, sanitizeFrags=sanitize_frags):
+    ## 2) Split into molecules (each of which becomes a segment), and report
+    # each atom's residue and segment, to be assembled into the hierarchy once
+    entries: list[SAAMRAtomEntry] = []
+    for fragment_idx, fragment in enumerate(GetMolFrags(rdmol, asMols=True, sanitizeFrags=sanitize_frags)):
         # N.B.: GetMolFrags carries AtomMonomerInfo over to each fragment's atoms
         atomic_primitives = _atomic_primitives_from_rdkit_component(
             fragment,
             conformer_idx=conformer_idx,
-            atom_labeller=atom_labeller,
+            atom_labeller=SAAMR_ATOM_LABELLER,
             markers_factory=markers_factory,
             connector_labeller=connector_labeller,
         )
-        infos, atom_names = _residue_infos_for_rdkit_component(fragment, list(atomic_primitives))
-        fragment_data.append((fragment, atomic_primitives, infos, atom_names))
+        residues = _residue_data_for_rdkit_component(fragment, list(atomic_primitives))
 
-    ## 3) Determine whether residue labels need disambiguating by chain
-    chain_ids: set[str] = {
-        info.chain_id
-            for _, _, infos, _ in fragment_data
-                for info in infos.values()
-    }
-    prefix_chain: bool = len(chain_ids) > 1
+        # name atoms (via ATOM_NAME, over their element symbol labels) by their names within their residues
+        for atom_idx, atom_prim in atomic_primitives.items():
+            if (atom_name := atom_name_from_rdkit(fragment.GetAtomWithIdx(atom_idx))) is not None:
+                ATOM_NAME.write(atom_prim, atom_name)
 
-    ## 4) Assemble residues and segments
-    segments: list[CompositePrimitive] = []
-    for fragment, atomic_primitives, infos, atom_names in fragment_data:
-        # group atoms by residue, in order of first appearance
-        atom_idxs_by_residue: dict[ResidueInfo, list[int]] = dict()
-        for atom_idx in atomic_primitives:
-            atom_idxs_by_residue.setdefault(infos[atom_idx], []).append(atom_idx)
+        # name segment by its chain (via CHAIN_ID), if it unambiguously belongs to one, else label it by its SMILES
+        segment_data = LevelData.from_metadata(
+            name=None,
+            metadata=fragment.GetPropsAsDict(includePrivate=True, includeComputed=False),
+        )
+        chain_ids: set[str] = {residue_key[0] for residue_key, _ in residues.values()}
+        if (len(chain_ids) == 1) and (chain_id := next(iter(chain_ids))):
+            segment_data = LevelData(fields={**segment_data.fields, CHAIN_ID: chain_id})
+        else:
+            segment_data = LevelData(name=name_for_rdkit_mol(fragment, smiles_writer_params), fields=segment_data.fields)
 
-        residues: list[CompositePrimitive] = []
-        for info, atom_idxs in atom_idxs_by_residue.items():
-            for atom_idx in atom_idxs:
-                atom_prim = atomic_primitives[atom_idx]
-                atom_prim.role = PrimitiveRole.PARTICLE
-                if (atom_name := atom_names.get(atom_idx)):
-                    atom_prim.metadata[ATOM_NAME_KEY] = atom_name
-
-            residue_positions = atom_positions_from_rdkit(
-                fragment,
-                conformer_idx=conformer_idx,
-                atom_idxs=atom_idxs,
-            )
-            residues.append(
-                CompositePrimitive(
-                    children=[atomic_primitives[atom_idx] for atom_idx in atom_idxs],
-                    shape=None if (residue_positions is None) else PointCloud(positions=residue_positions),
-                    label=_residue_label(info, prefix_chain=prefix_chain),
-                    role=PrimitiveRole.RESIDUE,
-                    metadata=info.to_metadata(),
+        for atom_idx, atom_prim in atomic_primitives.items():
+            residue_key, residue_data = residues[atom_idx]
+            entries.append(
+                SAAMRAtomEntry(
+                    atom=atom_prim,
+                    segment_key=fragment_idx,
+                    residue_key=residue_key,
+                    segment=segment_data,
+                    residue=residue_data,
                 )
             )
 
-        # label segment by its chain, if it unambiguously belongs to one
-        segment_chain_ids: set[str] = {info.chain_id for info in atom_idxs_by_residue}
-        if (len(segment_chain_ids) == 1) and (chain_id := next(iter(segment_chain_ids))):
-            segment_label = chain_id
-        else:
-            segment_label = name_for_rdkit_mol(fragment, smiles_writer_params)
-
-        segment_positions = atom_positions_from_rdkit(
-            fragment,
-            conformer_idx=conformer_idx,
-            atom_idxs=list(atomic_primitives),
-        )
-        segments.append(
-            CompositePrimitive(
-                children=residues,
-                shape=None if (segment_positions is None) else PointCloud(positions=segment_positions),
-                label=segment_label,
-                role=PrimitiveRole.SEGMENT,
-                metadata=fragment.GetPropsAsDict(
-                    includePrivate=True,
-                    includeComputed=False,
-                ),
-            )
-        )
-
-    ## 5) Assemble universe, checking the result is valid SAAMR
-    # DEV: deliberately excluding metadata here to not crowd out per-segment metadata (as in primitive_from_rdkit)
-    universe = RootPrimitive(
-        children=segments,
-        label=label,
-        role=PrimitiveRole.UNIVERSE,
-    )
-    validate_saamr_role_hierarchy(universe)
-
-    return universe
+    ## 3) Assemble (and validate) the hierarchy, building each residue and segment once
+    # DEV: deliberately excluding metadata on the universe, to not crowd out per-segment metadata (as in primitive_from_rdkit)
+    return assemble_saamr_hierarchy(entries, label=label)
