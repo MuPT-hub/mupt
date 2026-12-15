@@ -12,6 +12,7 @@ from typing import (
     Iterable,
     Optional,
     Type,
+    cast
 )
 
 import numpy as np
@@ -33,7 +34,8 @@ from ...chemistry.rdkit.selection import (
 from ...geometry.arraytypes import Vector3, Array2x3, ArrayNx3
 from ...mupr.connection.types import ConnectorLabel, ConnectorLabeller
 from ...mupr.connection.connectors import Connector, AttachmentPoint
-from .._shared.saamr import ResidueInfo  # GG: for residue info import
+from ..saamr import LevelData  # GG: for residue info import
+from .metadata import MONOMER_CLASS, RESIDUE_NAME
 
 type AtomLabeller = Callable[[Atom], Hashable]
 type MarkersFactory = Callable[[Atom], AbstractSet[Hashable]]
@@ -93,15 +95,21 @@ def chemical_graph_from_rdkit(
         _atom_condition, binary_operator
     )
 
-    return graph_type(
-        (atom_labeller(atom_begin), atom_labeller(atom_end))
-        for (atom_begin, atom_end) in bonds_by_condition(
+    # GG: fixes type check warning
+    bonds = cast(
+        Iterable[tuple[Atom, Atom]],
+        bonds_by_condition(
             rdmol,
             condition=bond_condition,
             as_pairs=True,  # return bond as pair of atoms,
             as_indices=False,  # ...each as Atom objects
             negate=False,
-        )
+        ),
+    )
+
+    return graph_type(
+        (atom_labeller(atom_begin), atom_labeller(atom_end))
+        for (atom_begin, atom_end) in bonds
     )
 
 
@@ -343,16 +351,32 @@ def connector_pair_from_rdkit_bond(
 
 
 #region Residue info
-# GG: appended for SAAMR import; inverse of the residue info written on export (see components_export)
-def residue_info_from_rdkit(atom: Atom) -> tuple[Optional[ResidueInfo], str]:
+# (chain ID, residue number, insertion code, residue name); identifies a residue on import only, never stored
+type ResidueKey = tuple[str, int, str, str]
+
+def atom_name_from_rdkit(atom: Atom) -> Optional[str]:
     """
-    Read the residue info and atom name an RDKit Atom carries in its AtomMonomerInfo,
-    if any (as set by e.g. MolFromPDBBlock, MolFromSequence, or AddHs(addResidueInfo=True))
+    The name of an RDKit Atom within its residue, from its AtomMonomerInfo (padding, e.g. " CA ", stripped);
+    None if it carries no AtomMonomerInfo, or a blank name
+    """
+    monomer_info = atom.GetMonomerInfo()
+    if monomer_info is None:
+        return None
+    return monomer_info.GetName().strip() or None
 
-    Whitespace padding (e.g. PDB atom names like " CA ") is stripped
+def SAAMR_ATOM_LABELLER(atom: Atom) -> str:
+    """
+    Label an RDKit Atom by its element symbol (never an index); its name within its residue,
+    if any, is written separately via ATOM_NAME (which, as a label alias, may replace this label)
+    """
+    return atom.GetSymbol()
 
-    N.B.: the insertion code (only on the PDB-specific AtomPDBResidueInfo) is not read;
-    see the TODO on ResidueInfo
+def residue_data_from_rdkit(atom: Atom) -> Optional[tuple[ResidueKey, LevelData]]:
+    """
+    The residue an RDKit Atom belongs to, per its AtomMonomerInfo (as set by e.g. MolFromPDBBlock,
+    MolFromSequence, or AddHs(addResidueInfo=True)), split into what identifies it and what it owns
+
+    Whitespace padding is stripped from all text fields
 
     Parameters
     ----------
@@ -361,20 +385,22 @@ def residue_info_from_rdkit(atom: Atom) -> tuple[Optional[ResidueInfo], str]:
 
     Returns
     -------
-    info : ResidueInfo or None
-        The residue info of the atom, or None if it carries no AtomMonomerInfo
-    atom_name : str
-        The atom's name within its residue ("" if it carries no AtomMonomerInfo)
+    residue : tuple[ResidueKey, LevelData] or None
+        None if the atom carries no AtomMonomerInfo; otherwise
+        key : ResidueKey
+            (chain ID, residue number, insertion code, residue name), to tell residues apart on import;
+            the number and insertion code are never stored, since residues are numbered on export
+        data : LevelData
+            The residue's name (as RESIDUE_NAME), and its MONOMER_CLASS
     """
     monomer_info = atom.GetMonomerInfo()
     if monomer_info is None:
-        return None, ""
+        return None
 
-    # N.B.: GetMonomerInfo returns whichever subclass was set; both carry these base fields
-    info = ResidueInfo(
-        name=monomer_info.GetResidueName().strip(),
-        number=monomer_info.GetResidueNumber(),
-        chain_id=monomer_info.GetChainId().strip(),
-        monomer_class=monomer_info.GetMonomerClass().strip(),
-    )
-    return info, monomer_info.GetName().strip()
+    # N.B.: the insertion code is only on the PDB-specific subclass, AtomPDBResidueInfo
+    insertion_code = getattr(monomer_info, "GetInsertionCode", lambda: "")().strip()
+    name = monomer_info.GetResidueName().strip()
+    key = (monomer_info.GetChainId().strip(), monomer_info.GetResidueNumber(), insertion_code, name)
+    data = LevelData(fields={RESIDUE_NAME: name, MONOMER_CLASS: monomer_info.GetMonomerClass().strip()})
+
+    return key, data

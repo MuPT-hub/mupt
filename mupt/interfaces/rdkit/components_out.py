@@ -5,13 +5,27 @@ and chemical graphs) as RDKit objects
 Export counterpart to `components`, which recasts RDKit objects as MuPT core objects
 """
 
-from typing import AbstractSet, Any, Callable, Hashable, Optional, Sequence
+from typing import (
+    AbstractSet, 
+    Any, 
+    Callable, 
+    Hashable, 
+    Optional, 
+    Sequence,
+)
 
 import numpy as np
 from networkx import Graph
 
-from rdkit.Chem.rdchem import Atom, AtomPDBResidueInfo, BondType, Mol, RWMol, Conformer
 from rdkit.Geometry import Point3D
+from rdkit.Chem.rdchem import (
+    Atom, 
+    AtomPDBResidueInfo, 
+    BondType, 
+    Mol, 
+    RWMol, 
+    Conformer
+)
 
 from ... import TOOLKIT_NAME
 from ...chemistry.core import BOND_TYPE_ATTR
@@ -24,7 +38,8 @@ from ...mupr.primitives.simple.atomic import AtomicPrimitive
 from ...mupr.connection.connectors import Connector
 
 from .._shared.linkers import linkers_by_anchor
-from .._shared.saamr import ResidueInfo
+from ..saamr import SAAMRAtomContext
+from .metadata import ATOM_NAME, CHAIN_ID, MONOMER_CLASS, RESIDUE_NAME
 
 type MapNumberFactory = Callable[[AbstractSet[Hashable]], Optional[int]]
 # GG: called with (RDKit Atom, atomic Primitive, None) for each atom, and with
@@ -48,40 +63,82 @@ def pdb_padded_atom_name(atom_name: str, element_symbol: str) -> str:
         atom_name = f" {atom_name}"
     return atom_name.ljust(4)
 
+def atom_names_for_rdkit(atoms: Sequence[AtomicPrimitive]) -> dict[AtomicPrimitive, str]:
+    """
+    Names of the atoms of one residue (given in order), read via ATOM_NAME (by default, their labels)
+
+    Atoms left unnamed (i.e. with the default label) are given a generated name, of element
+    symbol plus a count within the residue (e.g. "C1", "C2", "H1"), skipping any names already taken;
+    other names are kept as-is, even if they repeat
+
+    N.B.: a name equal to the element symbol is kept, since it may be a real name (e.g. backbone "C", "N", "O")
+    """
+    def is_named(atom: AtomicPrimitive) -> bool:
+        return ATOM_NAME.read(atom) not in (None, AtomicPrimitive.DEFAULT_LABEL)
+
+    taken: set[str] = {str(ATOM_NAME.read(atom)) for atom in atoms if is_named(atom)}
+    counts: dict[str, int] = {}
+
+    atom_names: dict[AtomicPrimitive, str] = {}
+    for atom in atoms:
+        if is_named(atom):
+            atom_names[atom] = str(ATOM_NAME.read(atom))
+            continue
+
+        # N.B.: count up past names already taken, so generated names never collide with given ones
+        symbol = atom.element.symbol
+        count = counts.get(symbol, 0) + 1
+        while f"{symbol}{count}" in taken:
+            count += 1
+        counts[symbol] = count
+        taken.add(name := f"{symbol}{count}")
+        atom_names[atom] = name
+
+    return atom_names
+
+def residue_number_for_rdkit(row: SAAMRAtomContext) -> int:
+    """RDKit (PDB-style) residue number of an atom's residue: its position in its segment, from 1"""
+    return row.residue_position + 1
+
 def residue_info_to_rdkit(
-    info: ResidueInfo,
     atom_name: str,
     element_symbol: str,
+    row: SAAMRAtomContext,
 ) -> AtomPDBResidueInfo:
     """
-    RDKit PDB residue info for an atom of the given residue; inverse of `components.residue_info_from_rdkit`
+    RDKit PDB residue info for an atom of a SAAMR-like hierarchy;
+    inverse of `components_in.residue_data_from_rdkit` (with `atom_name_from_rdkit`)
 
-    The PDB-specific subclass of AtomMonomerInfo is used, since it is what RDKit's PDB writer
-    (and downstream tools, e.g. MDAnalysis) read; values are written in full, with format
-    limits (e.g. PDB's 3-character residue names) left to format-specific writers
-
-    N.B.: no insertion code is written; see the TODO on ResidueInfo
+    The residue name and chain ID are read via RESIDUE_NAME and CHAIN_ID (by default, the residue's
+    and segment's labels), and the monomer class via MONOMER_CLASS; the residue number
+    is generated (see `residue_number_for_rdkit`). The PDB-specific subclass of AtomMonomerInfo is used,
+    since it is what RDKit's PDB writer (and downstream tools, e.g. MDAnalysis) read; values are written
+    in full, with format limits (e.g. PDB's 3-character residue names) left to format-specific writers
 
     Parameters
     ----------
-    info : ResidueInfo
-        The residue the atom belongs to
     atom_name : str
-        The name of the atom within its residue; padded per PDB convention
+        The name of the atom within its residue (see `atom_names_for_rdkit`); padded per PDB convention
     element_symbol : str
         The atom's element symbol, which sets how its name is padded
+    row : SAAMRAtomContext
+        The atom's SAAMR row, holding the residue and segment owning it
 
     Returns
     -------
     pdb_info : AtomPDBResidueInfo
         The residue info, to be set with Atom.SetMonomerInfo
     """
+    residue, segment = row.residue, row.segment
+
     pdb_info = AtomPDBResidueInfo()
     pdb_info.SetName(pdb_padded_atom_name(atom_name, element_symbol))
-    pdb_info.SetResidueName(info.name)
-    pdb_info.SetResidueNumber(info.number)
-    pdb_info.SetChainId(info.chain_id)
-    pdb_info.SetMonomerClass(info.monomer_class)
+    residue_name, chain_id = RESIDUE_NAME.read(residue), CHAIN_ID.read(segment)
+
+    pdb_info.SetResidueName("" if residue_name is None else str(residue_name))
+    pdb_info.SetResidueNumber(residue_number_for_rdkit(row))
+    pdb_info.SetChainId("" if chain_id is None else str(chain_id))
+    pdb_info.SetMonomerClass(MONOMER_CLASS.read(residue))
 
     return pdb_info
 
