@@ -15,12 +15,14 @@ from rdkit.Chem.rdmolfiles import (
 )
 from rdkit.Chem.rdDistGeom import EmbedMolecule
 
-from .rdkit import primitive_from_rdkit, primitive_to_rdkit
+from .rdkit import primitive_from_rdkit, primitive_to_rdkit_mols
 from ..mupr.primitives import Primitive, SupportsChildren
 from ..chemistry.smiles import DEFAULT_SMILES_READ_PARAMS, DEFAULT_SMILES_WRITE_PARAMS
 from ..chemistry.rdkit.sanitization import sanitized_mol
 
-
+# GG: FLAG:REVIEW
+# 1) with ensure_explicit_Hs=False drops hydrogen counts on bracket atoms
+# 2) radicals are dropped in the MuPT representation 
 def primitive_from_smiles(
     smiles: str,
     label: Optional[Hashable] = None,
@@ -61,10 +63,10 @@ def primitive_from_smiles(
 
 def primitive_to_smiles(
     primitive: Primitive,
-    smiles_write_params: Optional[SmilesWriteParams] = DEFAULT_SMILES_WRITE_PARAMS,
+    smiles_write_params: SmilesWriteParams = DEFAULT_SMILES_WRITE_PARAMS
 ) -> str:
-    """Convert a Primitive to a SMILES string"""
-    return MolToSmiles(
-        primitive_to_rdkit(primitive),
-        params=smiles_write_params,
+    """Convert a Primitive to a SMILES string; several molecules are joined by "." """
+    return ".".join(
+        MolToSmiles(mol, params=smiles_write_params)
+            for mol in primitive_to_rdkit_mols(primitive, saamr="off")
     )
