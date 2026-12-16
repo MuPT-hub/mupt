@@ -6,7 +6,7 @@ elements of the special orthogonal group SO(3)
 import numpy as np
 from scipy.spatial.transform import Rotation
 
-from ..linear import reflector, orthogonalizer
+from ..linear import reflector, rejector, orthogonalizer
 from ...arraytypes import Vector3
 from ...measure import normalized
 
@@ -42,6 +42,7 @@ rodrigues = rotator
 def alignment_rotation(
     moved_vector: Vector3,
     onto_vector: Vector3,
+    antiparallel_tolerance: float = 1e-9,
 ) -> Rotation:
     """
     Compute a rotation which turns moved_vector
@@ -52,6 +53,10 @@ def alignment_rotation(
     The rotation is H(onto_vector) @ H(bisector), where bisector a vector that
     lies directly between moved_vector and onto_vector along the minimal-angle rotation.
 
+    In the special case that both vectors are exactly antiparallel (i.e. related
+    by a negative scalar), choice of bisector is ambiguous and the largest-norm
+    component of the orthogonal project matrix is chosen for numerical stability
+
     Parameters
     ----------
     moved_vector: Vector3
@@ -60,16 +65,28 @@ def alignment_rotation(
         will place it parallel to the positive span of onto_vector
     onto_vector: Vector3
         The vector being rotated onto
+    antiparallel_tolerance : float, default 1e-9
+        The maximum threshold for bisector length below which it is considered 0
+        This governs when the maximum-component bisector fallback is triggered
     """
     if np.allclose(moved_vector, onto_vector):  # special case to avoid numerical errors
         return Rotation.identity()
 
-    # T.B. Have found that reflection about bisector (mean) axis is more numerically
-    # stable than about the difference axis, especially for nearly-identical vectors
-    # key property: reflecting about bisector puts moved_vector parallel to -onto_vector
-
     # only need bisector ∝ mean of equal-length projections, so sum works just as well
+    # key property: reflecting about bisector puts moved_vector parallel to -onto_vector
     bisector = normalized(onto_vector) + normalized(moved_vector)
+    if np.dot(bisector, bisector) < antiparallel_tolerance**2:
+        # when moved_vector and onto_vector are antiparallel, the above sum construction
+        # gives the zero vector bisector, which isn't a valid reflection plane normal.
+        # Must instead choose bisector arbitarily from mutual orthogonal subspace
+
+        # this fallback takes the largest orthogonal vector (via Gram-Schmidt), making
+        # the first reflection leave moved_vector in place while reversing handedness
+        # since the rejector is symmetric and idempotent (R**2 = R), each matrix element
+        # equals the dot product of columns at its indices, so norms**2 are on diagonal
+        orthogonal_projection = rejector(moved_vector)
+        max_norm_column_idx = np.argmax(np.diag(orthogonal_projection))
+        bisector = normalized(orthogonal_projection[:, max_norm_column_idx])
 
     # reflector already normalizes, so don't need to re-normalize when passing here
     rotation_matrix = reflector(onto_vector) @ reflector(bisector)
