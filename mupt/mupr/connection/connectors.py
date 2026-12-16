@@ -518,12 +518,13 @@ class Connector(Addressed, RigidlyTransformable):
                 "Candidate for neighbor Connector is not anti-aligned within tolerance"
             )
 
+        # GG: FLAG/PATCH bond type check
         if (
             BondType.UNSPECIFIED not in (self.bondtype, other.bondtype)
-            and self.bond_order != other.bond_order
+            and self.bondtype != other.bondtype
         ):
             raise IncompatibleConnectorError(
-                "Neighbor Connectors must have matching bond orders when specified"
+                "Neighbor Connectors must have matching bond types when specified"
             )
 
         # Check the target's previous partner before detaching either pair.
