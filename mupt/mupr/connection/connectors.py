@@ -52,7 +52,7 @@ class AttachmentPoint(RigidlyTransformable):
 
     _COMPARISON_EPS: ClassVar[float] = 1e-8
 
-    markers: set[AttachmentLabel] = field(default_factory=set)
+    connection_tags: set[AttachmentLabel] = field(default_factory=set)
     # TB: worth allowing option to have position unassigned (e.g. None)?
     position: np.ndarray = field(default_factory=lambda: np.zeros(3, dtype=float))
 
@@ -63,7 +63,9 @@ class AttachmentPoint(RigidlyTransformable):
                 f"Cannot compare {type(self).__name__} to {type(other).__name__}"
             )
 
-        return (self.markers == other.markers) and compare_optional_positions(
+        return (
+            self.connection_tags == other.connection_tags
+        ) and compare_optional_positions(
             self.position,
             other.position,
             radius=self._COMPARISON_EPS,
@@ -81,7 +83,7 @@ class AttachmentPoint(RigidlyTransformable):
     # Implementing RigidTransformable contracts
     def _copy_untransformed(self) -> "AttachmentPoint":
         return self.__class__(
-            markers=set(att for att in self.markers),
+            connection_tags=set(att for att in self.connection_tags),
             position=np.array(self.position, copy=True),
         )
 
@@ -437,8 +439,16 @@ class Connector(Addressed, RigidlyTransformable):
             return False
 
         return (
-            (not set.isdisjoint(self.anchor.markers, other.linker.markers))
-            and (not set.isdisjoint(self.linker.markers, other.anchor.markers))
+            (
+                not set.isdisjoint(
+                    self.anchor.connection_tags, other.linker.connection_tags
+                )
+            )
+            and (
+                not set.isdisjoint(
+                    self.linker.connection_tags, other.anchor.connection_tags
+                )
+            )
             and (self.bondtype == other.bondtype)
         )
 
@@ -448,8 +458,8 @@ class Connector(Addressed, RigidlyTransformable):
         labels (not necessarily positions) with to another Connector
         """
         return (
-            self.anchor.markers == other.anchor.markers
-            and self.linker.markers == other.linker.markers
+            self.anchor.connection_tags == other.anchor.connection_tags
+            and self.linker.connection_tags == other.linker.connection_tags
             and self.bondtype == other.bondtype
         )
 
@@ -618,11 +628,11 @@ class Connector(Addressed, RigidlyTransformable):
         """
         indiv_conn_map = dict()
         for anchor_label, linker_label in cartesian(
-            self.anchor.markers, self.linker.markers
+            self.anchor.connection_tags, self.linker.connection_tags
         ):
             conn_clone = self.copy()
-            conn_clone.anchor.markers = {anchor_label}
-            conn_clone.linker.markers = {linker_label}
+            conn_clone.anchor.connection_tags = {anchor_label}
+            conn_clone.linker.connection_tags = {linker_label}
 
             indiv_conn_map[(anchor_label, linker_label)] = conn_clone
         return indiv_conn_map
@@ -633,7 +643,7 @@ class Connector(Addressed, RigidlyTransformable):
         Connector but has its linker and anchor sites swapped
 
         By construction, the counterpart will always be bondable with
-        this Connector (and vice versa), assuming the markers set
+        this Connector (and vice versa), assuming the connection_tags set
         of the anchor and linker point are both non-empty
         """
         counterpart = self.copy()
@@ -682,7 +692,7 @@ def make_second_resemble_first(
 ) -> Connector:
     """Select the first of a pair of Connectors, but merge their linkables"""
     new_connector = connector2.copy()
-    new_connector.anchor.markers.update(connector1.anchor.markers)
-    new_connector.linker.markers.update(connector1.linker.markers)
+    new_connector.anchor.connection_tags.update(connector1.anchor.connection_tags)
+    new_connector.linker.connection_tags.update(connector1.linker.connection_tags)
 
     return new_connector

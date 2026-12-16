@@ -140,7 +140,7 @@ def attachment_with_idx_and_symbol(atom: Atom) -> AttachmentPoint:
     atom_idx = atom.GetIdx()
     atom_symbol = atom.GetSymbol()
 
-    return AttachmentPoint(markers={atom_idx, atom_symbol})
+    return AttachmentPoint(connection_tags={atom_idx, atom_symbol})
 
 
 def connector_between_rdatoms(
@@ -186,7 +186,7 @@ def connector_between_rdatoms(
         (i.e. can make use of those fields in determination of the label)
 
     The anchor_factory and linker_factory callables should only
-    define how the markers of each AttachmentPoint are defined.
+    define how the connection_tags of each AttachmentPoint are defined.
     Positions of each point will be set later if conformer information is available
 
     Returns

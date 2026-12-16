@@ -57,8 +57,8 @@ def test_counterpart(connector: Connector):
     counterpart = connector.counterpart()
 
     assert (
-        counterpart.linker.markers == connector.anchor.markers
-        and counterpart.anchor.markers == connector.linker.markers
+        counterpart.linker.connection_tags == connector.anchor.connection_tags
+        and counterpart.anchor.connection_tags == connector.linker.connection_tags
         and counterpart.bondtype == connector.bondtype
     )
     # TODO: compare positional info?
@@ -109,7 +109,7 @@ def test_connector_counterpart_bondable(conn: Connector) -> None:
     is bondable to the original when AttachmentPoint objects are nonempty
     """
     # False only when nonempty
-    conn_empty = (not conn.anchor.markers) or (not conn.linker.markers)
+    conn_empty = (not conn.anchor.connection_tags) or (not conn.linker.connection_tags)
     counterpart_bondable = Connector.bondable_with(conn, conn.counterpart())
 
     # XOR, since conditions are mutually-exclusive
