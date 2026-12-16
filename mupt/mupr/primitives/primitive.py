@@ -56,7 +56,7 @@ from ...mutils.decorators.classmod import precondition_factory
 
 from ...geometry.shapes import Shaped, BoundedTransformableShape
 from ...geometry.transforms.rigid import RigidlyTransformable
-from ...chemistry.core import BOND_ORDER_ATTR
+from ...chemistry.core import BOND_TYPE_ATTR # GG: FLAG/PATCH
 
 from ...trees.digraph import anytree_to_networkx
 from ...trees.subselect import NodePredicate, primoprogenitors
@@ -644,13 +644,15 @@ class Primitive(
         # DEV: need to make and iterate over static view of nodes to
         # avoid "dictionary changed size during iteration" RuntimeError
         for prim_node in tuple(cross_section.nodes):
+            prim_node: Primitive # GG: FLAG/PATCH type hinting
             seen_neighbors: set[Primitive] = set()
             for (
                 our_connector,
                 their_connector,
                 neighbor,
             ) in prim_node.neighbors_with_connectors(predicate):
-                if visited.get(neighbor, False):
+                # GG: FLAG/PATCH small patch for non-child neighbor bug
+                if visited.get(neighbor, False) or (neighbor not in cross_section.nodes):
                     continue
 
                 # upconvert to multigraph the first time a duplicate edge is encoutered
@@ -660,12 +662,13 @@ class Primitive(
 
                 # should already match if Connectors were allowed to be neighbors,
                 # but it never hurts to double-check
-                assert our_connector.bond_order == their_connector.bond_order
+                assert our_connector.bondtype == their_connector.bondtype # GG: FLAG:PATCH
 
                 cross_section.add_edge(
                     prim_node,
                     neighbor,
-                    **{BOND_ORDER_ATTR: our_connector.bond_order},
+                    # GG: FLAG/PATCH small patch for bondtype export
+                    **{BOND_TYPE_ATTR: our_connector.bondtype},
                 )
                 seen_neighbors.add(neighbor)
 
