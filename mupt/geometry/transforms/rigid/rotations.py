@@ -13,6 +13,15 @@ from ...measure import normalized
 from ...coordinates.basis import is_orthogonal
 
 
+class ImproperRotationError(ValueError):
+    """
+    Raised when a rotation transformation which is expected
+    to be an element of SO(3) has non-unit determinant
+    """
+
+    ...
+
+
 def rotator(
     rotation_axis: Vector3,
     angle_rad: float = 0.0,
@@ -88,10 +97,9 @@ def alignment_rotation(
         max_norm_column_idx = np.argmax(np.diag(orthogonal_projection))
         bisector = normalized(orthogonal_projection[:, max_norm_column_idx])
 
-    # reflector already normalizes, so don't need to re-normalize when passing here
+    # reflector already normalized, so don't need to re-normalize when passing here
     rotation_matrix = reflector(onto_vector) @ reflector(bisector)
-    assert is_orthogonal(rotation_matrix), (
-        "Calculated alignment is not a proper rotation"
-    )
+    if not is_orthogonal(rotation_matrix):
+        raise ImproperRotationError("Calculated alignment is not a proper rotation")
 
     return Rotation.from_matrix(rotation_matrix)
