@@ -58,7 +58,7 @@ def test_partition_and_lookup(manager_cls, n_free, n_pairs):
     assert mgr.connectors == frozenset(free + bound)
     assert mgr.connectors_free == frozenset(free)
     assert mgr.connectors_bound == frozenset(bound)
-    assert mgr.functionality == n_free
+    assert mgr.num_connectors_free == n_free
     assert list(mgr.connectors_by_addr) == [c.address for c in free + bound]
     assert all(mgr.connector(c.address) is c for c in free + bound)
     with pytest.raises(KeyError):
@@ -103,7 +103,7 @@ def test_frozen_manager_counts_repeated_connector_once() -> None:
     connector = Connector(bondtype=BondType.SINGLE)
     manager = ConnectorManagerFrozen(connector, connector)
 
-    assert (manager.functionality, manager.valence) == (1, 1)
+    assert (manager.num_connectors_free, manager.valence) == (1, 1)
     assert manager.connectors == frozenset((connector,))
     assert manager.connector(connector.address) is connector
 
@@ -131,9 +131,9 @@ def test_mutable_add_remove(label, expected, via_init, key):
         mgr.add_connector(c, label=label)
 
     assert c.label == expected
-    assert mgr.connectors == frozenset((c,)) and mgr.functionality == 1
+    assert mgr.connectors == frozenset((c,)) and mgr.num_connectors_free == 1
     assert mgr.remove_connector(key(c)) is c
-    assert mgr.connectors == frozenset() and mgr.functionality == 0
+    assert mgr.connectors == frozenset() and mgr.num_connectors_free == 0
     with pytest.raises(KeyError):
         mgr.remove_connector(c)
 
@@ -152,4 +152,4 @@ def test_mutable_partition_tracks_rebinding():
     ))
 
     del a.neighbor
-    assert mgr.connectors_free == frozenset((a, b)) and mgr.functionality == 2
+    assert mgr.connectors_free == frozenset((a, b)) and mgr.num_connectors_free == 2

@@ -65,17 +65,16 @@ class ConnectorManager(Protocol):
 
     # default implementations, for when explicitly inherited
     @property
-    def functionality(self) -> int:
+    def num_connectors_free(self) -> int:
         """
         Maximum number of additional connections the
         collection of Connectors managed here could make
         """
+        # DEV: this property was formerly called "functionality"
+        # for context, in case residual naming errors crop up later
         return len(self.connectors_free)
 
-    num_connectors_free = functionality  # alias for disambiguation
-
-    # DEV: well-defined even for non-atomic systems,
-    # Primitives since Connectors store BondType info
+    ## DEV: well-defined even for non-atomic Primitives since Connectors store bondtype
     @property
     def valence(self) -> int:
         """
@@ -83,7 +82,9 @@ class ConnectorManager(Protocol):
         of all external-facing Connectors on this Primitive
         """
         total_bond_order: float = sum(
-            connector.bond_order for connector in self.connectors
+            # TB: should this sum over connector_free only? (as # available electrons)
+            connector.bond_order
+            for connector in self.connectors
         )
         return round(total_bond_order)
 
