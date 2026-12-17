@@ -167,7 +167,6 @@ def attachment_with_idx_and_symbol(atom: Atom) -> AttachmentPoint:
     atom_symbol = atom.GetSymbol()
 
     return AttachmentPoint(markers={atom_idx, atom_symbol})
-    return AttachmentPoint(markers={atom_idx, atom_symbol})
 
 
 def connector_from_rdkit_atoms(
