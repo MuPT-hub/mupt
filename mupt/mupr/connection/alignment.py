@@ -26,11 +26,11 @@ class ConnectorDihedralRotator:
     calculation of rigid transformations which underlie those dihedral adjustments
     """
 
-    def __init__(self, alignment_tolerance: float = 1e-6) -> None:
+    def __init__(self, facing_tolerance: float = 1e-6) -> None:
         # TB: not storing pair of Connectors used throughout methods to avoid
         # invalidate the weakrefs used for their global address registry and to
         # make
-        self.alignment_tolerance = alignment_tolerance
+        self.facing_tolerance = facing_tolerance
 
     # Preconditions
     def _precondition_dihedral_planes_defined(
@@ -58,11 +58,11 @@ class ConnectorDihedralRotator:
         at the anchor of to_connector, and vice versa
 
         Ensures both bond vectors have a one-dimensional span in R3 and are
-        oriented along that span to face one another, both to  respect the
-        dihedral angle sign convention and to preserve antialignment
+        oriented along that span to face one another, both to respect the
+        dihedral angle sign convention and to preserve antiparallel facing
         """
         if not align_connector.is_antiparallel(
-            to_connector, within=self.alignment_tolerance
+            to_connector, within=self.facing_tolerance
         ):
             raise ConnectorAntialignmentError(
                 "Cannot modify dihedral angle between non-antiparallel Connectors"
@@ -93,14 +93,14 @@ class ConnectorDihedralRotator:
         self,
         align_connector: Connector,
         to_connector: Connector,
-        suppress_precondition: bool = False,
+        _suppress_precondition: bool = False,
     ) -> RigidTransform:
         """
         Transformation which rotates align_connector about its bond vector so its
         normal vector is parallel to that of to_connector, assuming both Connectors
-        are mutually antiantialigned a priori
+        are mutually antiparallel facing a priori
         """
-        if not suppress_precondition:
+        if not _suppress_precondition:
             self._precondition_dihedral(align_connector, to_connector)
 
         # don't need to normalize, already done by alignment rotation calculation
@@ -116,7 +116,7 @@ class ConnectorDihedralRotator:
         align_connector: Connector,
         to_connector: Connector,
         dihedral_angle_increment_rad: float = 0.0,
-        suppress_precondition: bool = False,
+        _suppress_precondition: bool = False,
     ) -> RigidTransform:
         """
         Transformation which rotates align_connector about its bond vector so the
@@ -124,11 +124,9 @@ class ConnectorDihedralRotator:
         Angle is measured in radians (by default, assigned 0.0) and is taken
         FROM the normal of to_connector TO the normal of align_connector
         """
-        if not suppress_precondition:
+        if not _suppress_precondition:
             self._precondition_dihedral(align_connector, to_connector)
 
-        # DEV: purposely NOT using align_connector-only check, since we REQUIRE
-        # antialignment for dihedral assignment to be valid (stronger precondition)
         dihedral_increment_rotation: Rotation = Rotation.from_rotvec(
             dihedral_angle_increment_rad * -to_connector.unit_bond_vector
             # dihedral_angle_increment_rad * align_connector.unit_bond_vector
@@ -154,14 +152,14 @@ class ConnectorDihedralRotator:
         dihedral_tare_transform: RigidTransform = self.dihedral_taring_transform(
             align_connector,
             to_connector,
-            suppress_precondition=True,  # checked just prior
+            _suppress_precondition=True,  # checked just prior
         )
         dihedral_increment_transform: RigidTransform = (
             self.dihedral_increment_transform(
                 align_connector,
                 to_connector,
                 dihedral_angle_rad,
-                suppress_precondition=True,  # checked just prior
+                _suppress_precondition=True,  # checked just prior
             )
         )
 
@@ -215,26 +213,35 @@ class ConnectorDihedralRotator:
 
 class ConnectorAntialignmentStrategy(ABC):
     """
-    Defines interface for antialigning one Connector with another
-    I.e. Transforming one connector so that its linker is coincident to
-    the other's anchor and vice versa WITHOUT modifying the to_connector
+    Defines interface for facing and antialigning one Connector with another
+
+    Terminology
+    -----------
+    "antiparallelize", or "face" for short
+        Rigidly transform a Connector so its bond vector points
+        at the anchor of another Connector (cf. Connector.is_antiparallel)
+    "antialign"
+        Antiparallelize AND tailor the bond length of the transformed Connector,
+        so that its linker coincides with the other Connector's anchor
+        (when done mutually, cf. Connector.is_antialigned)
+
+    Antiparallelization is a pure rigid motion, and so can be deferred (handed back
+    as a RigidTransform) without touching a Connector. Bond length tailoring is NOT
+    rigid, and so is kept as a separate step which always acts on a Connector directly
     """
 
     @abstractmethod
-    def antialignment_transformation(
+    def facing_transformation(
         self,
         align_connector: Connector,
         to_connector: Connector,
     ) -> RigidTransform:
         """
         A rigid transformation applied to align_connector to line it up
-        with to_connector for the antialignment procedure implemented here
+        antiparallel with to_connector (without tailoring bond lengths)
         """
         ...
 
-    ## TB: very specifically NOT calling this method "match_bond_length", since that
-    ## inplies a mutuality which does not occur here (only one length gets adjusted)
-    ## match_bond_length is only to be used for mutual antialignments
     @abstractmethod
     def tailored_bond_length(
         self,
@@ -244,10 +251,13 @@ class ConnectorAntialignmentStrategy(ABC):
         """
         Calculate the bond length that would need to be assigned to align_connector
         to make its linker site exactly coincident with the anchor of to_connector,
-        assuming the two Connectors are antialigned
+        assuming the two Connectors are antiparallel
         """
         ...
 
+    ## TB: very specifically NOT calling this method "match_bond_length", since that
+    ## inplies a mutuality which does not occur here (only one length gets adjusted)
+    ## match_bond_length is only to be used for mutual antialignments
     def tailor_bond_length(
         self,
         align_connector: Connector,
@@ -255,125 +265,130 @@ class ConnectorAntialignmentStrategy(ABC):
     ) -> None:
         """
         Lengthen or shorten the anchor-to-linker distance of align_connector
-        such that an antialignment transform using this ConnectorAntialignmentStrategy
+        such that a facing transformation using this ConnectorAntialignmentStrategy
         would place its linker exactly coincident with the anchor of to_connector
 
-        In other words, ensures an antialignment transformation induces
-        exact overlap, rather than just making the Connectors antiparallel
+        In other words, ensures a facing transformation induces exact
+        overlap, rather than just making the Connectors antiparallel
         """
         align_connector.set_bond_length(
             self.tailored_bond_length(align_connector, to_connector)
         )
 
     @overload
-    def antialign_one_sided(
+    def face_one_sided(
         self,
         align_connector: Connector,
         to_connector: Connector,
         *,
         defer_transform: Literal[False],
-        tailor_bond_length: bool = False,
     ) -> None: ...
 
     @overload
-    def antialign_one_sided(
+    def face_one_sided(
         self,
         align_connector: Connector,
         to_connector: Connector,
         *,
         defer_transform: Literal[True],
-        tailor_bond_length: bool = False,
     ) -> RigidTransform: ...
 
-    def antialign_one_sided(
+    def face_one_sided(
         self,
         align_connector: Connector,
         to_connector: Connector,
         *,
         defer_transform: bool = False,
-        tailor_bond_length: bool = False,
     ) -> Optional[RigidTransform]:
         """
-        Apply one-half of a complete, mutual Connector antialignment by manipulating
-        align_connector to antialign at to_connector WITHOUT modifying to_connector.
+        Apply half of a complete mutual Connector antiparallelization by rigidly
+        manipulating align_connector to face to_connector WITHOUT modifying to_connector
         As such, to_connector is not guaranteed to be antialigned after this process.
-
-        One-sided antialignment proceeds in a 2-step fashion:
-        1. Apply a rigid transformation to bring align_connector into antialignment
-        2. Match bond lengths between the two Connectors
-
-        Any of these 2 steps are optional and can be disabled to accomodate various
-        downstream coordinate alignment workflows; care is required when deciding
-        when and how a caller should do so
 
         Parameters
         ----------
         align_connector: Connector
-            The Connector being manipulated by this antialignment transform
+            The Connector being manipulated by this facing transform
         to_connector: Connector
-            The Connector which align_connector is being antialigned to
-            This Connector will NOT be adulterated in any way during this
-            process,regardless of which (if any) of the 3 steps are performed
+            The Connector which align_connector is being made antiparallel to
+            This Connector will NOT be adulterated in any way during this process
         defer_transform: bool, default False
-            Flag which dictates whether to undo the rigid transformation
-            applied to align_connector after bond lengths have been matched
+            Flag which dictates whether applying the rigid facing transformation
+            or to simply return the computed transformation without applying it
 
-            If True, this method will return the (non-inverted) transformation
-            If False, will return None instead
-
-            The use-case for this setting is aligning owning structures using
-            Connector antialignments, i.e. to hand back the rigid transformation
-            needed to move attached non-Connector parts into place while also
-            making sure to not double-apply it to this Connector
-        tailor_bond_length: bool, default False
-            Flag which dictates whether to match the bond
-            length of align_connector with that of to_connector
-
-            Bond length is defined here as the anchor-to-linker vector norm
+            One use-case for this setting is to move structures which hold
+            Connectors without double-applying a transformation to a Connector
 
         Returns
         -------
-        antialignment_transformation: Optional[RigidTransform]
+        facing_transformation: Optional[RigidTransform]
             If defer_transform=True, returns that rigid transformation that
             WOULD HAVE BEEN applied in the first step; otherwise return None
-
-            Useful for transforming attached bodies & avoiding a local double-transform
         """
-        if tailor_bond_length:
-            # TB: include logger message?
-            self.tailor_bond_length(
-                align_connector=align_connector,
-                to_connector=to_connector,
-            )
-
-        transformation = self.antialignment_transformation(
+        facing_transformation = self.facing_transformation(
             align_connector, to_connector=to_connector
         )
 
         if defer_transform:
-            return transformation
-        align_connector.rigidly_transform(transformation)  # implicit else + None return
+            return facing_transformation
+        align_connector.rigidly_transform(facing_transformation)
+
+    def facing_one_sided(
+        self,
+        align_connector: Connector,
+        to_connector: Connector,
+    ) -> Connector:
+        """
+        Return a copy of align_connector which is facing to_connector
+        WITHOUT modifying either align_connector or to_connector
+
+        Non in-place version of self.face_one_sided()
+        """
+        align_connector_new = align_connector.copy()
+        self.face_one_sided(
+            align_connector_new,
+            to_connector=to_connector,
+            defer_transform=False,  # copy sidesteps worry about moving original
+        )
+        return align_connector_new
+
+    def antialign_one_sided(
+        self,
+        align_connector: Connector,
+        to_connector: Connector,
+    ) -> None:
+        """
+        Face align_connector at to_connector AND tailor the bond length
+        of align_connector to make it truly antialigned with to_connector
+
+        Results in the linker of align_connector being
+        coincident with the anchor of to_connector
+
+        to_connector is left unmodified in this process
+        """
+        self.face_one_sided(align_connector, to_connector, defer_transform=False)
+        self.tailor_bond_length(align_connector, to_connector)
 
     def antialigned_one_sided(
         self,
         align_connector: Connector,
         to_connector: Connector,
-        tailor_bond_length: bool = False,
     ) -> Connector:
         """
-        Return a copy of align_connector which is antialigned with to_connector
-        WITHOUT modifying either align_connector or to_connector
+        Create a copy of align_connector which is antialigned with to_connector
+        (but not necessarily vice-versa), i.e. whose bond vector faces the anchor
+        of to_connector and whose linker is coindicent with that anchor
 
-        Non in-place version of self.antialign_one_sided()
+        Out-of-place version of
         """
-        align_connector_new = align_connector.copy()
-        self.antialign_one_sided(
-            align_connector_new,
-            to_connector=to_connector,
-            defer_transform=False,  # copy sidesteps worry about moving original
-            tailor_bond_length=tailor_bond_length,
+        align_connector_facing: Connector = self.facing_one_sided(
+            align_connector, to_connector
         )
-        return align_connector_new
+        self.tailor_bond_length(align_connector_facing, to_connector)
+
+        return align_connector_facing
+
+    # TODO: add face_mutually to replace match_bond_length option?
 
     @overload
     def antialign_mutually(
@@ -384,7 +399,7 @@ class ConnectorAntialignmentStrategy(ABC):
         defer_transform: Literal[False],
         match_bond_length: bool = True,
         dihedral_angle_rad: Optional[float] = None,
-        alignment_tolerance: float = 1e-6,
+        facing_tolerance: float = 1e-6,
     ) -> None: ...
 
     @overload
@@ -396,7 +411,7 @@ class ConnectorAntialignmentStrategy(ABC):
         defer_transform: Literal[True],
         match_bond_length: bool = True,
         dihedral_angle_rad: Optional[float] = None,
-        alignment_tolerance: float = 1e-6,
+        facing_tolerance: float = 1e-6,
     ) -> tuple[RigidTransform, RigidTransform]: ...
 
     def antialign_mutually(
@@ -407,7 +422,7 @@ class ConnectorAntialignmentStrategy(ABC):
         defer_transform: bool = False,
         match_bond_length: bool = True,
         dihedral_angle_rad: Optional[float] = None,
-        alignment_tolerance: float = 1e-6,
+        facing_tolerance: float = 1e-6,
     ) -> Optional[tuple[RigidTransform, RigidTransform]]:
         """
         Antialign each connector in turn, accommodating asymmetric strategies.
@@ -420,31 +435,32 @@ class ConnectorAntialignmentStrategy(ABC):
         align_connector: Connector
             Connector which is first one-sidedly antialigned to the second
         to_connector: Connector
-            Connector which is initially alaigned to, and which is then antialigned
-            one-sidedly to the first Connector after the first is antialigned
+            Connector which is initially aligned to, and which is antialigned
+            second after the first Connector has been is antialigned
         defer_transform: bool=False
-            Whether to undo both rigid transformations after the pair has been
-            aligned and return them in connector order. Bond length adjustments
-            are retained.
+            Whether avoid transforming the pair of Connectors
+            If defer_trasnform=True, will instead return the pair of rigid
+            transformations that WOULD HAVE BEEN applied to face the pair of Connectors
+            at one another, in the order they are passed to this method
 
-            If True, will suppress dihedral angle assignment, EVEN if an angle is given
+            Any modification to dihedral angle is included in the returned transforms
         dihedral_angle_rad: Optional[float], default None
-            An optional dihedral angle in radians which, if supplied, sets the
-            dihedral angle between the pair of Connectors
+            An optional dihedral angle in radians which, if supplied,
+            sets the dihedral angle between the pair of Connectors
 
-            Dihedral angle is defined as the angle betwwen Connector normal
-            vectors IFF the two bond vectors are antialigned
+            Dihedral angle is defined as the angle betwwen Connector
+            normal vectors IFF the two bond vectors are antiparallel
 
             If not supplied, performs no dihedral rotation
-        alignment_tolerance : float, default 1e-6
-            The maximum anchor-to-linker distance error to allow
-            and still consider the two Connectors antialigned
+        facing_tolerance : float, default 1e-6
+            The maximum cosine similarity error to allow between bond vectors
+            and still consider the two Connectors to be antiparallel
 
             Only needed if dihedral transformation is applied
 
         Returns
         -------
-        antialignment_transformations: Optional[tuple[RigidTransform, RigidTransform]]
+        facing_transformations: Optional[tuple[RigidTransform, RigidTransform]]
             If defer_transform=True, returns that rigid transformations that
             WOULD HAVE BEEN applied to align_connector and to_connector, in that order
 
@@ -453,35 +469,25 @@ class ConnectorAntialignmentStrategy(ABC):
         # TB: may be more robust to do the "reverse" antalignment first (i.e. match
         # to_connector to align_connector). Skipping to avoid downstream breaks for now
         if defer_transform:
-            ## make transformed copies of either Connector
             align_connector_moved: Connector = align_connector.copy()
             to_connector_moved: Connector = to_connector.copy()
-            self.antialign_mutually(
-                align_connector=align_connector_moved,
+
+            align_connector_transform: RigidTransform = self.face_one_sided(
+                align_connector_moved,
                 to_connector=to_connector_moved,
-                defer_transform=False,
-                match_bond_length=match_bond_length,
-                dihedral_angle_rad=None,  # to be applied later, if applicable
-                alignment_tolerance=alignment_tolerance,
-            )
-
-            ## calculate transforms, with appropriate Connectors as targets
-            align_connector_transform: RigidTransform = self.antialign_one_sided(
-                align_connector,
-                to_connector=to_connector,
-                tailor_bond_length=match_bond_length,
                 defer_transform=True,
             )
+            align_connector_moved.rigidly_transform(align_connector_transform)
 
-            to_connector_transform: RigidTransform = self.antialign_one_sided(
-                to_connector,
-                to_connector=align_connector_moved,  # N.B.: target is the MOVED copy
-                tailor_bond_length=match_bond_length,
+            to_connector_transform: RigidTransform = self.face_one_sided(
+                to_connector_moved,
+                to_connector=align_connector_moved,
                 defer_transform=True,
             )
+            to_connector_moved.rigidly_transform(to_connector_transform)
 
             if dihedral_angle_rad is not None:
-                dihedral_rotator = ConnectorDihedralRotator(alignment_tolerance)
+                dihedral_rotator = ConnectorDihedralRotator(facing_tolerance)
                 dihedral_transform: RigidTransform = (
                     dihedral_rotator.dihedral_assignment_transform(
                         # use both moved version to ensure antiparallel check if passed
@@ -498,26 +504,30 @@ class ConnectorAntialignmentStrategy(ABC):
             return align_connector_transform, to_connector_transform
 
         # implicit else + None return
-        self.antialign_one_sided(
+        self.face_one_sided(
             align_connector,
             to_connector=to_connector,
-            tailor_bond_length=match_bond_length,
             defer_transform=False,
         )
-        self.antialign_one_sided(
+        self.face_one_sided(
             to_connector,
             to_connector=align_connector,
-            tailor_bond_length=match_bond_length,
             defer_transform=False,
         )
 
         if dihedral_angle_rad is not None:
-            dihedral_rotator = ConnectorDihedralRotator(alignment_tolerance)
+            dihedral_rotator = ConnectorDihedralRotator(facing_tolerance)
             dihedral_rotator.assign_dihedral(
                 align_connector=align_connector,
                 to_connector=to_connector,
                 dihedral_angle_rad=dihedral_angle_rad,
             )
+
+        if match_bond_length:
+            # DEV: order of bond tailoring is VITAL to get rigid alignments right
+            # should tailor the bond length of the second-moved Connector first
+            self.tailor_bond_length(to_connector, align_connector)
+            self.tailor_bond_length(align_connector, to_connector)
 
     # TODO: also add antialigned_mutually? TB - unclear if/when this is necessary
 
@@ -528,7 +538,7 @@ class ConnectorAntialignmentRigid(ConnectorAntialignmentStrategy):
     only translates and rotates align_connector without distorting or modifying it
     """
 
-    def antialignment_transformation(
+    def facing_transformation(
         self,
         align_connector: Connector,
         to_connector: Connector,
@@ -543,14 +553,14 @@ class ConnectorAntialignmentRigid(ConnectorAntialignmentStrategy):
         will be coincident with the linker of the other; otherwise, the anchor will
         merely lay on the span of the to_connectors bond vector
         """
-        bond_antialignment: Rotation = alignment_rotation(
+        bond_rotation: Rotation = alignment_rotation(
             align_connector.unit_bond_vector, -to_connector.unit_bond_vector
         )
 
         # order of application reads bottom-to-top (rightmost operator acts first)
         return (
             RigidTransform.from_translation(to_connector.linker.position)
-            * RigidTransform.from_rotation(bond_antialignment)
+            * RigidTransform.from_rotation(bond_rotation)
             * RigidTransform.from_translation(-align_connector.anchor.position)
         )
 
@@ -572,7 +582,7 @@ class ConnectorAntialignmentBallistic(ConnectorAntialignmentStrategy):
     resembles align_connector aiming and then "shooting" its linker at to_connector
     """
 
-    def antialignment_transformation(
+    def facing_transformation(
         self,
         align_connector: Connector,
         to_connector: Connector,
@@ -582,12 +592,12 @@ class ConnectorAntialignmentBallistic(ConnectorAntialignmentStrategy):
         the bond vector of align_connector to face the linker point of to_connector
         The anchor positions of either Connector will be unaffected
         """
-        antialign_rotation: Rotation = alignment_rotation(
+        aiming_rotation: Rotation = alignment_rotation(
             align_connector.bond_vector,
             to_connector.anchor.position - align_connector.anchor.position,
         )
 
-        return align_connector.rotation_about_anchor(antialign_rotation)
+        return align_connector.rotation_about_anchor(aiming_rotation)
 
     def tailored_bond_length(
         self,

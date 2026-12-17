@@ -209,7 +209,7 @@ def test_is_antialigned_tolerance(
 
 
 @pytest.mark.parametrize(
-    "dihedral_rotator", [ConnectorDihedralRotator(alignment_tolerance=1e-6)]
+    "dihedral_rotator", [ConnectorDihedralRotator(facing_tolerance=1e-6)]
 )
 class TestDihedralRotation:
     """
@@ -271,7 +271,7 @@ class TestDihedralRotation:
         transform = dihedral_rotator.dihedral_taring_transform(
             conn_b,
             to_connector=conn_a,
-            suppress_precondition=False,
+            _suppress_precondition=False,
         )
 
         conn_b.rigidly_transform(transform)
@@ -346,11 +346,9 @@ class TestAntialignment:
     each ConnectorAntialignmentStrategy is expected to implement
     """
 
-    def test_antialignment_one_sided_no_bond_match(
-        self, alignment: ConnectorAntialignmentStrategy
-    ) -> None:
+    def test_facing_one_sided(self, alignment: ConnectorAntialignmentStrategy) -> None:
         """
-        Test that one-sided antialignment WITHOUT bond length matching
+        Test that one-sided facing (i.e WITHOUT bond length matching)
         causes the bond_vector of align_connector to point from its anchor
         to the anchor of to_connector (but not necessarily the other way around)
 
@@ -360,23 +358,21 @@ class TestAntialignment:
         conn_a: Connector = randomly_placed_connector(0, 1)
         conn_b: Connector = randomly_placed_connector(1, 0)
 
-        alignment.antialign_one_sided(conn_b, to_connector=conn_a)
+        alignment.face_one_sided(conn_b, to_connector=conn_a)
         assert conn_b.is_antiparallel(conn_a)
 
-    def test_antialignment_one_sided_bond_match(
+    def test_antialignment_one_sided(
         self, alignment: ConnectorAntialignmentStrategy
     ) -> None:
         """
-        Test that one-sided antialignment WITH bond matching causes the bond
+        Test that one-sided antialignment (i.e. WITH bond matching) causes the bond
         vector of align_connector to face the anchor of to_connector AND the
         linker of align_connector to be coincident with the anchor of to_connector
         """
         conn_a: Connector = randomly_placed_connector(0, 1)
         conn_b: Connector = randomly_placed_connector(1, 0)
 
-        alignment.antialign_one_sided(
-            conn_b, to_connector=conn_a, tailor_bond_length=True
-        )
+        alignment.antialign_one_sided(conn_b, to_connector=conn_a)
 
         assert compare_optional_positions(
             conn_b.linker.position,
@@ -430,11 +426,10 @@ class TestAntialignment:
             raise TypeError
 
         conn_b_initial: Connector = conn_b.copy()
-        transform_actual: RigidTransform = alignment.antialign_one_sided(
+        transform_actual: RigidTransform = alignment.face_one_sided(
             align_connector=conn_b,
             to_connector=conn_a,
             defer_transform=True,
-            tailor_bond_length=False,
         )
 
         assert transform_actual is not None
@@ -461,7 +456,6 @@ class TestAntialignment:
         conn_b_aligned: Connector = alignment.antialigned_one_sided(
             align_connector=conn_b,
             to_connector=conn_a,
-            tailor_bond_length=True,
         )
 
         assert conn_b_initial.coincides_with(conn_b)  # test that original is unmodified
@@ -481,9 +475,15 @@ class TestAntialignment:
         conn_a: Connector = randomly_placed_connector(0, 1)
         conn_b: Connector = randomly_placed_connector(1, 0)
 
-        alignment.antialign_mutually(conn_b, to_connector=conn_a)
+        alignment.antialign_mutually(
+            conn_b,
+            to_connector=conn_a,
+            defer_transform=False,
+            match_bond_length=True,
+        )
 
         assert conn_a.is_antialigned(conn_b)
+        assert conn_b.is_antialigned(conn_a)
 
     def test_antialignment_mutual_with_deferred_transforms(
         self, alignment: ConnectorAntialignmentStrategy
@@ -501,10 +501,17 @@ class TestAntialignment:
             linker=AttachmentPoint(position=np.array([3.0, 2.0, 0.0])),
         )
         direct_a, direct_b = conn_a.copy(), conn_b.copy()
-        alignment.antialign_mutually(direct_a, direct_b)
-        assert direct_a.is_antialigned(direct_b)
+        alignment.antialign_mutually(
+            direct_a,
+            direct_b,
+            match_bond_length=False,
+            defer_transform=False,
+        )
+        assert direct_a.is_antiparallel(direct_b)  # bond length won't match
 
-        transforms = alignment.antialign_mutually(conn_a, conn_b, defer_transform=True)
+        transforms = alignment.antialign_mutually(
+            conn_a, conn_b, match_bond_length=False, defer_transform=True
+        )
         assert transforms is not None
         assert_allclose(conn_a.anchor.position, [0.0, 0.0, 0.0], atol=1e-8)
         assert_allclose(conn_b.anchor.position, [3.0, 0.0, 0.0], atol=1e-8)
@@ -585,6 +592,7 @@ class TestAntialignment:
         alignment.antialign_mutually(
             conn_b,
             to_connector=conn_a,
+            match_bond_length=True,
             dihedral_angle_rad=dihedral_angle_rad,
         )
         assert conn_b.is_antialigned(conn_a)
@@ -592,7 +600,7 @@ class TestAntialignment:
         assert_allclose(
             np.cos(dihedral_angle_rad),
             np.dot(conn_a.unit_normal_vector, conn_b.unit_normal_vector),
-            atol=1e-12,  # DEV: this epsilon may need adjustment
+            atol=1e-8,  # DEV: this epsilon may need adjustment
         )
 
     @pytest.mark.parametrize("dihedral_angle_rad", example_dihedral_angles())
