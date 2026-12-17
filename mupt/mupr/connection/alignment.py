@@ -7,9 +7,10 @@ import logging
 
 LOGGER = logging.getLogger(__name__)
 
-from typing import Literal, Optional, overload
+from typing import Any, Literal, Optional, overload
 from abc import ABC, abstractmethod
 
+from numpy import floating
 from numpy.linalg import norm
 from scipy.spatial.transform import Rotation, RigidTransform
 
@@ -235,6 +236,18 @@ class ConnectorAntialignmentStrategy(ABC):
     ## inplies a mutuality which does not occur here (only one length gets adjusted)
     ## match_bond_length is only to be used for mutual antialignments
     @abstractmethod
+    def tailored_bond_length(
+        self,
+        align_connector: Connector,
+        to_connector: Connector,
+    ) -> floating[Any]:
+        """
+        Calculate the bond length that would need to be assigned to align_connector
+        to make its linker site exactly coincident with the anchor of to_connector,
+        assuming the two Connectors are antialigned
+        """
+        ...
+
     def tailor_bond_length(
         self,
         align_connector: Connector,
@@ -248,7 +261,9 @@ class ConnectorAntialignmentStrategy(ABC):
         In other words, ensures an antialignment transformation induces
         exact overlap, rather than just making the Connectors antiparallel
         """
-        ...
+        align_connector.set_bond_length(
+            self.tailored_bond_length(align_connector, to_connector)
+        )
 
     @overload
     def antialign_one_sided(
@@ -539,13 +554,13 @@ class ConnectorAntialignmentRigid(ConnectorAntialignmentStrategy):
             * RigidTransform.from_translation(-align_connector.anchor.position)
         )
 
-    def tailor_bond_length(
+    def tailored_bond_length(
         self,
         align_connector: Connector,
         to_connector: Connector,
-    ) -> None:
+    ) -> floating[Any]:
         """Set bond length of align_connector to that of to_connector"""
-        align_connector.set_bond_length(to_connector.bond_length)
+        return to_connector.bond_length
 
 
 class ConnectorAntialignmentBallistic(ConnectorAntialignmentStrategy):
@@ -574,15 +589,13 @@ class ConnectorAntialignmentBallistic(ConnectorAntialignmentStrategy):
 
         return align_connector.rotation_about_anchor(antialign_rotation)
 
-    def tailor_bond_length(
+    def tailored_bond_length(
         self,
         align_connector: Connector,
         to_connector: Connector,
-    ) -> None:
+    ) -> floating[Any]:
         """
         Set align_connector's bond length to be the distance
         from its anchor to the anchor of to_connector
         """
-        align_connector.set_bond_length(
-            norm(align_connector.anchor.position - to_connector.anchor.position)
-        )
+        return norm(to_connector.anchor.position - align_connector.anchor.position)
