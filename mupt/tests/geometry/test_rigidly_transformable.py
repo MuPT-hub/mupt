@@ -131,7 +131,7 @@ def test_rigidly_transformed(
     """Test that rigid transformation are correctly applied in-place"""
     new_points = points.rigidly_transformed(transform)
     # NOTE: will not compare as expected when transform is within float imprecision
-    # Also, not opting for np.testing functionality, since there is
+    # Also, not opting for np.testing utilities, since there is
     # no direct support built in for checking arrays are NOT equal
     assert not np.allclose(new_points.positions, points.positions)
 
