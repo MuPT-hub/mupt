@@ -239,7 +239,9 @@ class Ellipsoid(BoundedTransformableShape):
     @staticmethod
     def is_valid_ellipsoid_matrix(basis: Array4x4) -> bool:
         """Check that an affine matrix could represent an Ellipsoid"""
-        assert basis.shape == (4, 4)
+        if basis.shape != (4, 4):
+            raise ValueError("Ellipsoid-representing affine matrix must be 4x4")
+
         # TODO: find more elegant way to do this splitting
         axes = basis[:-1, :-1]
         _center = basis[:-1, -1]

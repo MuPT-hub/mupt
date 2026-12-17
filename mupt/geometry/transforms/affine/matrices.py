@@ -31,7 +31,8 @@ def affine_matrix_from_linear_and_center(
         The corresponding [D + 1] dimensional affine transformation matrix
     """
     (n_rows, n_cols) = matrix.shape  # implicitly enforces 2-dimensionality
-    assert n_rows == n_cols  # check squareness
+    if n_rows != n_cols:
+        raise ValueError("Linear part of matrix is non-square")
     dimension = n_cols
 
     if dtype is None:
