@@ -560,7 +560,7 @@ class TestAntialignment:
                 to_connector: Connector,
                 **_kwargs: bool,
             ) -> RigidTransform:
-                assert align_connector.is_antialigned(to_connector)
+                assert align_connector.is_antiparallel(to_connector)
                 raise ConnectorAntialignmentError("dihedral taring failed")
 
             monkeypatch.setattr(
