@@ -40,7 +40,11 @@ def test_to_gmso_bead_position(bead_position: str) -> None:
     def whole(prim):
         return prim is toluene
 
-    topology = exporters.to_gmso(toluene, predicate=whole, coords_to_nm=0.1)
-    compound = primitive_to_mbuild(toluene, predicate=whole, coords_to_nm=0.1)
+    topology = exporters.to_gmso(
+        toluene, predicate=whole, coords_to_nm=0.1, bead_position=bead_position
+    )
+    compound = primitive_to_mbuild(
+        toluene, predicate=whole, coords_to_nm=0.1, bead_position=bead_position
+    )
     site = next(iter(topology.sites))
     assert np.allclose(site.position.to("nm").value, compound.pos, atol=1e-6)
