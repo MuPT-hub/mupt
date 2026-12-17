@@ -313,7 +313,7 @@ def test_export_bead_positions(system: RootPrimitive, bead_position: str) -> Non
 
 
 def test_centroid_and_center_of_mass_differ(system: RootPrimitive) -> None:
-    """Centroid and center of mass differ for a C2H4 bead, so these tests matter"""
+    """Centroid and center of mass differ for a C2H4 bead"""
     unit = next(u for u in PreOrderIter(system) if _is_unit(u))
     assert not np.allclose(unit.shape.centroid, _center_of_mass(unit), atol=1e-3)
 
