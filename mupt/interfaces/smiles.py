@@ -13,9 +13,14 @@ from rdkit.Chem.rdmolfiles import (
     MolToSmiles,
     SmilesWriteParams,
 )
-from rdkit.Chem.rdDistGeom import EmbedMolecule
 
-from .rdkit import primitive_from_rdkit, primitive_to_rdkit_mols
+from .rdkit import (
+    DEFAULT_LINKER_PLACEHOLDER,
+    EMBED_CONFORMER,
+    LinkerPlaceholder,
+    primitive_from_rdkit,
+    primitive_to_rdkit_mols,
+)
 from ..mupr.primitives import Primitive, SupportsChildren
 from ..chemistry.smiles import DEFAULT_SMILES_READ_PARAMS, DEFAULT_SMILES_WRITE_PARAMS
 from ..chemistry.rdkit.sanitization import sanitized_mol
@@ -32,12 +37,15 @@ def primitive_from_smiles(
     sanitize_ops: SanitizeFlags = SANITIZE_ALL,
     smiles_reader_params=DEFAULT_SMILES_READ_PARAMS,
     smiles_writer_params=DEFAULT_SMILES_WRITE_PARAMS,
+    linker_placeholder: LinkerPlaceholder = DEFAULT_LINKER_PLACEHOLDER,
+    embed_random_seed: int = -1,
     **kwargs,
 ) -> SupportsChildren:
     """
     Create a Primitive from a SMILES string.
 
-    Optionally embed positions, if specified
+    Optionally embed positions, if specified; "*" linkers are embedded as `linker_placeholder`
+    atoms, so they sit at a realistic bond length from their anchors (see embed_positions_for_rdkit)
     """
     rdmol = sanitized_mol(
         MolFromSmiles(smiles, params=smiles_reader_params),
@@ -45,16 +53,12 @@ def primitive_from_smiles(
         sanitize_ops=sanitize_ops,
         aromaticity_model=aromaticity_model,
     )
-    conformer_idx: Optional[int] = None
-    if embed_positions:
-        # NOTE: don't clobber existing conformers for safety
-        # (though new Mol shouldn't have any anyway)
-        conformer_idx = EmbedMolecule(rdmol, clearConfs=False)
-
     return primitive_from_rdkit(
         rdmol,
-        conformer_idx=conformer_idx,
+        conformer_idx=EMBED_CONFORMER if embed_positions else None,
         label=label,
+        linker_placeholder=linker_placeholder,
+        embed_random_seed=embed_random_seed,
         # DEV: needed to generate SMILES from mol in case no explicit label is provided
         smiles_writer_params=smiles_writer_params,
         **kwargs,

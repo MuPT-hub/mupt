@@ -15,6 +15,11 @@ from .components_in import (
     DEFAULT_ATOM_LABELLER,
     DEFAULT_CONNECTOR_LABELLER,
     DEFAULT_ATTACHABLES_FACTORY,
+    DEFAULT_LINKER_PLACEHOLDER,
+    EMBED_CONFORMER,
+    ConformerSelection,
+    LinkerPlaceholder,
+    embed_positions_for_rdkit,
     atom_positions_from_rdkit,
     atom_radius_from_rdkit,
     connector_from_rdkit_atoms,
@@ -47,6 +52,31 @@ from ...mupr.connection.connectors import Connector
 
 
 #region Shared internals
+def _positioned_mol(
+    rdmol: Mol,
+    conformer_idx: ConformerSelection,
+    linker_placeholder: LinkerPlaceholder,
+    embed_random_seed: int,
+) -> tuple[Mol, Optional[int]]:
+    """
+    The Mol to import and the conformer to take positions from
+
+    Returns the Mol and conformer_idx unchanged, unless conformer_idx is EMBED_CONFORMER ("embed"),
+    in which case a conformer is embedded into a copy of the Mol (see embed_positions_for_rdkit),
+    and the copy is returned with the new conformer's ID
+    """
+    if conformer_idx != EMBED_CONFORMER:
+        return rdmol, conformer_idx
+
+    rdmol = Mol(rdmol)  # N.B.: embedding adds a conformer; don't modify the caller's Mol
+    conformer_idx = embed_positions_for_rdkit(
+        rdmol,
+        linker_placeholder=linker_placeholder,
+        random_seed=embed_random_seed,
+    )
+
+    return rdmol, conformer_idx
+
 # GG: extracted from primitive_from_rdkit_component (unchanged), so the SAAMR importer can share it
 def _atomic_primitives_from_rdkit_component(
     rdmol_comp: Mol,
@@ -259,17 +289,49 @@ def primitive_from_rdkit_component(
 
 def primitive_from_rdkit(
     rdmol: Mol,
-    conformer_idx: Optional[int] = None,
+    conformer_idx: ConformerSelection = None,
     label: Optional[Hashable] = None,
     smiles_writer_params: SmilesWriteParams = DEFAULT_SMILES_WRITE_PARAMS,
     sanitize_frags: bool = True,
     denest: bool = True,
+    linker_placeholder: LinkerPlaceholder = DEFAULT_LINKER_PLACEHOLDER,
+    embed_random_seed: int = -1,
     **kwargs,
 ) -> SupportsChildren:
     """
     Initialize a Primitive hierarchy from an
     RDKit Mol representing one or more molecules
+
+    Parameters
+    ----------
+    rdmol : Mol
+        The RDKit Mol to import; may contain multiple molecules. Not modified
+    conformer_idx : int, "embed", or None, default None
+        Where atom positions come from: the conformer with this ID, a new conformer embedded
+        for the import if "embed" (EMBED_CONFORMER; see embed_positions_for_rdkit), or nowhere
+        if None, in which case no shapes (positions) are assigned
+    label : Hashable, optional
+        A label for the top-level Primitive
+    smiles_writer_params : SmilesWriteParams, default DEFAULT_SMILES_WRITE_PARAMS
+        Configuration for the SMILES used to label molecules
+    sanitize_frags : bool, default True
+        Whether to sanitize each molecule after splitting the Mol into molecules
+    denest : bool, default True
+        Whether to return a single molecule directly, rather than under a RootPrimitive
+    linker_placeholder : int, str, or None, default "C"
+        The element "*" linkers are embedded as; only used if conformer_idx is "embed"
+    embed_random_seed : int, default -1
+        Seed for the embedding (-1 for a random seed); only used if conformer_idx is "embed"
+    **kwargs
+        Passed to primitive_from_rdkit_component
+
+    Returns
+    -------
+    primitive : SupportsChildren
+        The molecule's Primitive, or a RootPrimitive holding one Primitive per molecule
     """
+    rdmol, conformer_idx = _positioned_mol(rdmol, conformer_idx, linker_placeholder, embed_random_seed)
+
     chains = GetMolFrags(
         rdmol,
         asMols=True,
@@ -353,12 +415,14 @@ def _residue_data_for_rdkit_component(
 
 def saamr_primitive_from_rdkit(
     rdmol: Mol,
-    conformer_idx: Optional[int] = None,
+    conformer_idx: ConformerSelection = None,
     label: Optional[Hashable] = None,
     sanitize_frags: bool = True,
     markers_factory: MarkersFactory = DEFAULT_ATTACHABLES_FACTORY,
     connector_labeller: ConnectorLabeller = DEFAULT_CONNECTOR_LABELLER,
     smiles_writer_params: SmilesWriteParams = DEFAULT_SMILES_WRITE_PARAMS,
+    linker_placeholder: LinkerPlaceholder = DEFAULT_LINKER_PLACEHOLDER,
+    embed_random_seed: int = -1,
 ) -> RootPrimitive:
     """
     Initialize a SAAMR Primitive hierarchy (universe -> segment -> residue -> particle)
@@ -380,9 +444,10 @@ def saamr_primitive_from_rdkit(
     ----------
     rdmol : Mol
         The RDKit Mol to import; may contain multiple molecules
-    conformer_idx : int, optional
-        Index of the conformer to take positions from
-        If None, no shapes (positions) are assigned
+    conformer_idx : int, "embed", or None, default None
+        Where atom positions come from: the conformer with this ID, a new conformer embedded
+        for the import if "embed" (EMBED_CONFORMER; see embed_positions_for_rdkit), or nowhere
+        if None, in which case no shapes (positions) are assigned
     label : Hashable, optional
         A label for the universe Primitive
     sanitize_frags : bool, default True
@@ -393,6 +458,10 @@ def saamr_primitive_from_rdkit(
         Method to label each Connector
     smiles_writer_params: SmilesWriteParams, default DEFAULT_SMILES_WRITE_PARAMS
         Configuration for the SMILES used to label segments without a chain ID
+    linker_placeholder : int, str, or None, default "C"
+        The element "*" linkers are embedded as; only used if conformer_idx is "embed"
+    embed_random_seed : int, default -1
+        Seed for the embedding (-1 for a random seed); only used if conformer_idx is "embed"
 
     Returns
     -------
@@ -402,8 +471,8 @@ def saamr_primitive_from_rdkit(
     Raises
     ------
     ValueError
-        If no atom carries residue info, or if an atom without residue info
-        cannot be unambiguously assigned to a residue via its bonded neighbors
+        If no atom carries residue info, if an atom without residue info cannot be
+        unambiguously assigned to a residue via its bonded neighbors, or if embedding fails
     """
     ## 1) Check there is residue info to go on at all
     if not any(atom.GetMonomerInfo() is not None for atom in rdmol.GetAtoms()):
@@ -411,6 +480,8 @@ def saamr_primitive_from_rdkit(
             "No atom carries residue info (AtomMonomerInfo); "
             "use primitive_from_rdkit to import Mols without residues"
         )
+
+    rdmol, conformer_idx = _positioned_mol(rdmol, conformer_idx, linker_placeholder, embed_random_seed)
 
     ## 2) Split into molecules (each of which becomes a segment), and report
     # each atom's residue and segment, to be assembled into the hierarchy once

@@ -8,8 +8,10 @@ GG: renamed to components_in.py to better mirror components_out.py
 from typing import (
     AbstractSet,
     Callable,
+    Final,
     Hashable,
     Iterable,
+    Literal,
     Optional,
     Type,
     cast
@@ -18,10 +20,12 @@ from typing import (
 import numpy as np
 from networkx import Graph
 
-from rdkit.Chem.rdchem import Atom, Bond, Mol
-from rdkit.Chem.rdmolfiles import MolFragmentToSmarts
+from rdkit.Chem.rdchem import Atom, Bond, Conformer, GetPeriodicTable, Mol, RWMol
+from rdkit.Chem.rdDistGeom import EmbedMolecule
+from rdkit.Chem.rdmolfiles import MolFragmentToSmarts, MolToSmiles
 
 from ...chemistry.conversion import rdkit_atom_to_element
+from ...chemistry.rdkit.linkers import is_linker
 from ...chemistry.rdkit.selection import (
     AtomCondition,
     BondCondition,
@@ -348,6 +352,114 @@ def connector_pair_from_rdkit_bond(
         begin_connector.lock()  # mutually locks end_connector also
 
     return idxs_to_connectors
+
+
+#region Coordinate embedding
+type LinkerPlaceholder = int | str | None  # element linkers stand in as while embedding (atomic number or symbol)
+DEFAULT_LINKER_PLACEHOLDER: LinkerPlaceholder = "C"
+
+# pass as an importer's conformer_idx to embed a new conformer, rather than read an existing one
+EMBED_CONFORMER: Final = "embed"
+type ConformerSelection = Optional[int] | Literal["embed"]
+
+def embed_positions_for_rdkit(
+    rdmol: Mol,
+    linker_placeholder: LinkerPlaceholder = DEFAULT_LINKER_PLACEHOLDER,
+    random_seed: int = -1,
+) -> int:
+    """
+    Embed a 3D conformer into an RDKit Mol in-place, respecting its chiral tags
+
+    RDKit's distance geometry gives "*" linker atoms no covalent radius, so embedding them as they are places
+    linkers ~0.75 Å from their anchors (rather than at a bond length) and fails outright on some Mols (e.g.
+    [*:1]CCC[*:2]). Each linker is therefore embedded as a placeholder atom (carbon by default), without hydrogens,
+    and the conformer copied back onto the Mol, whose atoms are left unchanged
+
+    Parameters
+    ----------
+    rdmol : Mol
+        The Mol to embed a conformer into; should be H-explicit
+    linker_placeholder : int, str, or None, default "C"
+        The element (atomic number or symbol) linkers are embedded as;
+        if None, linkers are embedded as "*" atoms (not recommended; see above)
+    random_seed : int, default -1
+        Seed for RDKit's embedding; -1 for a random seed
+
+    Returns
+    -------
+    conformer_idx : int
+        The ID of the new conformer
+
+    Raises
+    ------
+    ValueError
+        If the placeholder isn't a valid element, or RDKit fails to embed the Mol
+    """
+    placeholder_atomic_num = _placeholder_atomic_num(linker_placeholder)
+
+    ## 1) swap linkers for placeholder atoms, on a copy
+    placeholder_mol = RWMol(rdmol)
+    if placeholder_atomic_num is not None:
+        for atom in placeholder_mol.GetAtoms():
+            if is_linker(atom):
+                atom.SetAtomicNum(placeholder_atomic_num)
+                atom.SetNoImplicit(True)
+                atom.SetNumExplicitHs(0)
+        placeholder_mol.UpdatePropertyCache(strict=False)
+
+    ## 2) embed the copy
+    try:
+        placeholder_conformer_idx = EmbedMolecule(placeholder_mol, randomSeed=random_seed)
+    except RuntimeError as error:  # e.g. RDKit's "Invariant Violation" on "*" atoms
+        hint = "; try a placeholder element, e.g. linker_placeholder='C'" if (linker_placeholder is None) else ""
+        raise ValueError(
+            f"RDKit failed to embed {MolToSmiles(rdmol)!r} with linker placeholder {linker_placeholder!r}{hint}"
+        ) from error
+    _check_embedded(placeholder_conformer_idx, rdmol)
+
+    ## 3) copy the conformer back; atom indices are unchanged, so it transfers directly
+    return rdmol.AddConformer(
+        Conformer(placeholder_mol.GetConformer(placeholder_conformer_idx)),
+        assignId=True,
+    )
+
+def _placeholder_atomic_num(linker_placeholder: LinkerPlaceholder) -> Optional[int]:
+    """The atomic number of a linker placeholder (None for no placeholder)"""
+    _check_linker_placeholder(linker_placeholder)
+    if (linker_placeholder is None) or isinstance(linker_placeholder, int):
+        return linker_placeholder
+
+    return GetPeriodicTable().GetAtomicNumber(linker_placeholder)
+
+def _check_linker_placeholder(linker_placeholder: object) -> None:
+    """Check a linker placeholder is None, or a real element given by atomic number or symbol"""
+    if linker_placeholder is None:
+        return
+
+    periodic_table = GetPeriodicTable()
+    max_atomic_num = periodic_table.GetMaxAtomicNumber()
+    if isinstance(linker_placeholder, bool) or not isinstance(linker_placeholder, (int, str)):
+        raise TypeError(
+            f"linker_placeholder must be an atomic number, element symbol, or None, not "
+            f"{type(linker_placeholder).__name__}"
+        )
+    if isinstance(linker_placeholder, int) and not (1 <= linker_placeholder <= max_atomic_num):
+        raise ValueError(
+            f"linker_placeholder must be an atomic number from 1 to {max_atomic_num}, not {linker_placeholder}; "
+            "use None to embed linkers as '*' atoms"
+        )
+    # N.B.: checked against the table's symbols, since RDKit's own lookup prints an error on unknown symbols
+    symbols = {periodic_table.GetElementSymbol(atomic_num) for atomic_num in range(1, max_atomic_num + 1)}
+    if isinstance(linker_placeholder, str) and (linker_placeholder not in symbols):
+        raise ValueError(
+            f"linker_placeholder {linker_placeholder!r} isn't an element symbol (symbols are case-sensitive, e.g. 'C'); "
+            "use None to embed linkers as '*' atoms"
+        )
+
+def _check_embedded(conformer_idx: int, rdmol: Mol) -> None:
+    """Check RDKit embedded a conformer"""
+    if conformer_idx < 0:
+        raise ValueError(f"RDKit failed to embed {MolToSmiles(rdmol)!r}")
 
 
 #region Residue info

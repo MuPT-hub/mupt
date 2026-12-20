@@ -208,3 +208,15 @@ def test_round_trip_with_names_as_metadata(monkeypatch: pytest.MonkeyPatch) -> N
         )
     assert residue_keys(out) == residue_keys(mol)
 
+
+
+#region Embedding
+def test_embed_conformer() -> None:
+    """Positions can be embedded for the import, rather than read from an existing conformer"""
+    mol = _peptide("AG")
+    universe = saamr_primitive_from_rdkit(mol, conformer_idx=importers.EMBED_CONFORMER, embed_random_seed=0)
+
+    atoms = list(universe.search_hierarchy_by(is_atom))
+    assert len(atoms) == mol.GetNumAtoms()
+    assert all(atom.shape is not None for atom in atoms)
+    assert mol.GetNumConformers() == 0  # the caller's Mol is left alone

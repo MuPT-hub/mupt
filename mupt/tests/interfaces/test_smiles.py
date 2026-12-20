@@ -1,6 +1,7 @@
 """Tests for converting between SMILES strings and Primitive hierarchies"""
 # ruff: noqa: D103 ("undocumented public function")
 
+import numpy as np
 import pytest
 from rdkit import Chem
 
@@ -69,3 +70,32 @@ def test_invalid_saamr_roles_ignored(recwarn: pytest.WarningsRecorder):
 
     primitive_to_smiles(universe)
     assert not recwarn.list
+
+
+#region Embedding
+def _linker_bond_lengths(primitive) -> list[float]:
+    return [
+        float(np.linalg.norm(conn.linker.position - conn.anchor.position))
+        for conn in primitive.connections.connectors_free
+    ]
+
+@pytest.mark.parametrize("smiles", ["[*:1]CC(c1ccccc1)[*:2]", "[*:1]CCC[*:2]"])
+def test_embedded_linkers_at_bond_length(smiles: str):
+    """Linkers are embedded as placeholder atoms, so they sit at a bond length from their anchors"""
+    primitive = primitive_from_smiles(smiles, embed_positions=True, embed_random_seed=0)
+
+    assert all(length > 1.3 for length in _linker_bond_lengths(primitive))
+
+def test_embedding_is_seeded():
+    first, second = (
+        primitive_from_smiles("[*:1]CC(c1ccccc1)[*:2]", embed_positions=True, embed_random_seed=3)
+        for _ in range(2)
+    )
+
+    assert np.allclose(
+        np.vstack([atom.shape.centroid for atom in first.leaves]),
+        np.vstack([atom.shape.centroid for atom in second.leaves]),
+    )
+
+def test_no_positions_by_default():
+    assert all(atom.shape is None for atom in primitive_from_smiles("[*:1]CC[*:2]").leaves)
