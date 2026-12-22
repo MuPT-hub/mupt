@@ -488,14 +488,17 @@ class TestConnectorNeighbor:
             bondtype=BondType.SINGLE,
         )
         target = previous.counterpart()
-        replacement = previous.copy()
         previous.neighbor = target
 
+        replacement = previous.copy()
+        bystander = replacement.counterpart()
+        replacement.neighbor = bystander
         replacement.neighbor = target
 
-        assert previous.neighbor is None
-        assert target.neighbor is replacement
         assert replacement.neighbor is target
+        assert target.neighbor is replacement
+        assert previous.neighbor is None
+        assert bystander.neighbor is None
 
     def test_connector_neighbor_delete_respects_lock(self) -> None:
         """Test that a locked connector cannot have an existing neighbor removed"""
