@@ -449,16 +449,17 @@ class Connector(Addressed, RigidlyTransformable):
         Whether this Connector is bondable with another Connector instance
 
         Bondability can be broken down into 4 coordinate-independent criteria:
+
         1. Object type: "other" must be a Connector instance
         2. Bond type: both Connectors must have exactly the same
-            BondType (BondType.UNSPECIFIED matches only itself)
+           BondType (BondType.UNSPECIFIED matches only itself)
         3. Anchor-to-linker: connection tags on this Connector's anchor
-            and on other's linker must have at least one tag in common,
-            UNLESS either contains WildcardTag.ANY.
+           and on other's linker must have at least one tag in common,
+           UNLESS either contains WildcardTag.ANY.
         4. Linker-to-anchor: connection tags on this Connector's linker
-            and on other's anchor must have at least one tag in common,
-            UNLESS either contains WildcardTag.ANY.
-            Converse of criterion 3
+           and on other's anchor must have at least one tag in common,
+           UNLESS either contains WildcardTag.ANY.
+           Converse of criterion 3
 
         Absent wildcards, tag checks are strict: empty tag sets are never bondable.
 
