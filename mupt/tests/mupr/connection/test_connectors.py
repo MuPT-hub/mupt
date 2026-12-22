@@ -48,83 +48,95 @@ CD = Connector(
 )
 
 
-@pytest.mark.parametrize(
-    "connector",
-    [CA, CB, CC, CD],
-)
-def test_counterpart(connector: Connector):
-    """Test that a Connector's counterpart has the expected anchor/linker attributes"""
-    counterpart = connector.counterpart()
+class TestCounterpart:
+    """
+    Test relationship between the attributes of a Connector and its counterpart
 
-    assert (
-        counterpart.linker.connection_tags == connector.anchor.connection_tags
-        and counterpart.anchor.connection_tags == connector.linker.connection_tags
-        and counterpart.bondtype == connector.bondtype
+    DEV: Vital this be tested first, as it lays the groundwork for using counterparts
+    as bondable Connectors in later neighborship tests
+    """
+
+    def test_counterpart_non_identical(
+        self,
+    ) -> None:
+        """
+        Test that anchor and linker of counterpart are equivalent to
+        the linker and anchor, respectively, of the original Connector
+        WITHOUT being literally the same instances
+        """
+        conn_original = Connector(
+            anchor=AttachmentPoint({1}, position=[1.0, 2.0, 3.0]),
+            linker=AttachmentPoint({2}, position=[4.0, 5.0, 6.0]),
+            bondtype=BondType.DOUBLE,
+        )
+        conn_counter = conn_original.counterpart()
+
+        for att_point_original, att_point_counter in (
+            (conn_original.anchor, conn_counter.linker),
+            (conn_original.linker, conn_counter.anchor),
+        ):
+            assert att_point_original == att_point_counter
+            assert att_point_original is not att_point_counter
+
+    @pytest.mark.parametrize(
+        "connector",
+        [CA, CB, CC, CD],
     )
-    # TODO: compare positional info?
-    # and counterpart.tangent_vector == connector.tangent_vector
+    def test_counterpart_non_geometric_attributes(self, connector: Connector):
+        """
+        Test that a Connector's counterpart has the expected
+        anchor, linker, and bondtype attributes
+        """
+        counterpart = connector.counterpart()
 
+        assert (
+            counterpart.linker.connection_tags == connector.anchor.connection_tags
+            and counterpart.anchor.connection_tags == connector.linker.connection_tags
+            and counterpart.bondtype == connector.bondtype
+        )
+        # TODO: compare positional info?
+        # and counterpart.tangent_vector == connector.tangent_vector
 
-def test_counterpart_non_identical() -> None:
-    """
-    Test that anchor and linker of counterpart are equivalent to
-    the linker and anchor, respectively, of the original Connector
-    WITHOUT being literally the same instances
-    """
-    conn_original = Connector(
-        anchor=AttachmentPoint({1}, position=[1.0, 2.0, 3.0]),
-        linker=AttachmentPoint({2}, position=[4.0, 5.0, 6.0]),
-        bondtype=BondType.DOUBLE,
+    @pytest.mark.parametrize(
+        "conn",
+        [
+            # test with the empty connector the verify that counterpart
+            # bondability fails when AttachmentPoint ends are empty
+            Connector(),
+            Connector(
+                anchor=AttachmentPoint({"a", "b", TraversalDirection.RETRO}),
+                linker=AttachmentPoint({"c", TraversalDirection.ANTERO}),
+                bondtype=BondType.SINGLE,
+            ),
+            CA,
+            CB,
+            CC,
+            CD,
+        ],
     )
-    conn_counter = conn_original.counterpart()
+    def test_counterpart_bondable(self, conn: Connector) -> None:
+        """
+        Test that the co-Connector produced by Connector.counterpart()
+        is bondable to the original when AttachmentPoint objects are nonempty
+        """
+        # False only when nonempty
+        conn_empty = (not conn.anchor.connection_tags) or (
+            not conn.linker.connection_tags
+        )
+        counterpart_bondable = Connector.bondable_with(conn, conn.counterpart())
 
-    for att_point_original, att_point_counter in (
-        (conn_original.anchor, conn_counter.linker),
-        (conn_original.linker, conn_counter.anchor),
-    ):
-        assert att_point_original == att_point_counter
-        assert att_point_original is not att_point_counter
+        # XOR, since conditions are mutually-exclusive
+        assert conn_empty ^ counterpart_bondable
 
+    def test_counterpart_orthogonal_basis(self) -> None:
+        """Ensure a Connector's counterpart is geometrically compatible with itself"""
+        conn = randomly_placed_connector()
+        conn.tangent_vector = random_tangent(conn.bond_vector)
+        conn_counter = conn.counterpart()
 
-@pytest.mark.parametrize(
-    "conn",
-    [
-        # test with the empty connector the verify that counterpart
-        # bondability fails when AttachmentPoint ends are empty
-        Connector(),
-        Connector(
-            anchor=AttachmentPoint({"a", "b", TraversalDirection.RETRO}),
-            linker=AttachmentPoint({"c", TraversalDirection.ANTERO}),
-            bondtype=BondType.SINGLE,
-        ),
-        CA,
-        CB,
-        CC,
-        CD,
-    ],
-)
-def test_connector_counterpart_bondable(conn: Connector) -> None:
-    """
-    Test that the co-Connector produced by Connector.counterpart()
-    is bondable to the original when AttachmentPoint objects are nonempty
-    """
-    # False only when nonempty
-    conn_empty = (not conn.anchor.connection_tags) or (not conn.linker.connection_tags)
-    counterpart_bondable = Connector.bondable_with(conn, conn.counterpart())
-
-    # XOR, since conditions are mutually-exclusive
-    assert conn_empty ^ counterpart_bondable
-
-
-def test_counterpart_orthogonal_basis() -> None:
-    """Ensure that a Connector's counterpart is geometrically compatible with itself"""
-    conn = randomly_placed_connector()
-    conn.tangent_vector = random_tangent(conn.bond_vector)
-    conn_counter = conn.counterpart()
-
-    assert_allclose(conn.bond_vector / conn_counter.bond_vector, -1.0)
-    assert_allclose(conn.tangent_vector / conn_counter.tangent_vector, -1.0)
-    assert_allclose(conn.normal_vector / conn_counter.normal_vector, 1.0)
+        assert_allclose(conn.bond_vector / conn_counter.bond_vector, -1.0)
+        assert_allclose(conn.tangent_vector / conn_counter.tangent_vector, -1.0)
+        assert_allclose(conn.normal_vector / conn_counter.normal_vector, 1.0)
 
 
 def test_individualize() -> None:
