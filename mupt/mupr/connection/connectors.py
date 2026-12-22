@@ -435,22 +435,25 @@ class Connector(Addressed, RigidlyTransformable):
     def bondable_with(self, other: "Connector") -> bool:
         """Whether this Connector is bondable with another Connector instance"""
         if not isinstance(other, Connector):
-            # DEVNOTE: raise TypeError instead (or at least log a warning)?
+            # DEV: raise TypeError instead (or at least log a warning)?
             return False
 
-        return (
-            (
-                not set.isdisjoint(
-                    self.anchor.connection_tags, other.linker.connection_tags
-                )
-            )
-            and (
-                not set.isdisjoint(
-                    self.linker.connection_tags, other.anchor.connection_tags
-                )
-            )
-            and (self.bondtype == other.bondtype)
-        )
+        if self.bondtype is not other.bondtype:
+            # TB: decide if "UNSPECIFIED compatible with everything" is desired behavior
+            if BondType.UNSPECIFIED not in (self.bondtype, other.bondtype):
+                return False
+
+        if not set.isdisjoint(
+            self.anchor.connection_tags, other.linker.connection_tags
+        ):
+            return False
+
+        if not set.isdisjoint(
+            self.linker.connection_tags, other.anchor.connection_tags
+        ):
+            return False
+
+        return True
 
     def resembles(self, other: "Connector") -> bool:
         """
@@ -533,19 +536,18 @@ class Connector(Addressed, RigidlyTransformable):
         self._precondition_mutable_neighbor()
         other._precondition_mutable_neighbor()
 
+        if not self.bondable_with(other):
+            raise IncompatibleConnectorError(
+                "Candidate for neighbor Connector has "
+                "incompatible bond type or connection tags"
+            )
+
         # N.B.: if ALL positions are unset, will evaluate as antialigned
         # TB: may relax this / allow passing alignment strategy
         if not self.is_antialigned(other):
             raise IncompatibleConnectorError(
                 "Candidate for neighbor Connector is not anti-aligned within tolerance"
             )
-
-        if self.bondtype is not other.bondtype:
-            # TB: decide if "UNSPECIFIED matches with everything" is desired behavior
-            if BondType.UNSPECIFIED not in (self.bondtype, other.bondtype):
-                raise IncompatibleConnectorError(
-                    "Neighbor Connectors must have matching bond orders when specified"
-                )
 
         # Check the target's previous partner before detaching either pair.
         if (previous_neighbor := other.neighbor) is not None:
