@@ -5,7 +5,8 @@ import pytest
 import numpy as np
 from numpy.testing import assert_allclose
 
-from typing import Optional
+from copy import deepcopy
+from typing import Callable, Optional
 
 from networkx.algorithms import equivalence_classes
 
@@ -22,6 +23,9 @@ from mupt.mupr.connection.management import (
     ConnectorManager,
     ConnectorManagerFrozen,
 )
+from mupt.mupr.connection.types import WildcardTag
+
+ANY = WildcardTag.ANY
 
 
 # Counterpart tests
@@ -106,6 +110,11 @@ class TestCounterpart:
             Connector(
                 anchor=AttachmentPoint({"a", "b", TraversalDirection.RETRO}),
                 linker=AttachmentPoint({"c", TraversalDirection.ANTERO}),
+                bondtype=BondType.SINGLE,
+            ),
+            Connector(  # wildcard tags should survive the anchor/linker swap
+                anchor=AttachmentPoint({ANY}),
+                linker=AttachmentPoint({"x"}),
                 bondtype=BondType.SINGLE,
             ),
             CA,
@@ -253,24 +262,99 @@ C4 = Connector(
 )
 
 
-@pytest.mark.parametrize(
-    "conn1, conn2, expected_bondable",
-    [
-        (
-            Connector(),
-            Connector(),
-            False,
-        ),  # should fail, two empty AttachmentPoint marker sets must be disjoint
-        (C1, C2, False),  # should fail, anchorables of C1 not in linkables of C1
-        (C1, C3, False),  # should fail, bond types differ
-        (C1, C4, True),  # should NOT fail, compatible connectors
-    ],
-)
+BONDABILITY_CASES = [
+    # strict checks (no wildcards)
+    pytest.param(Connector(), Connector(), False, id="empty-tags-never-bond"),
+    pytest.param(C1, C2, False, id="tags-mismatch"),
+    pytest.param(C1, C3, False, id="bondtypes-differ"),
+    pytest.param(C1, C4, True, id="compatible"),
+    pytest.param(
+        Connector(AttachmentPoint({"a"}), AttachmentPoint({"b"}), BondType.UNSPECIFIED),
+        Connector(AttachmentPoint({"b"}), AttachmentPoint({"a"}), BondType.SINGLE),
+        False,
+        id="unspecified-bondtype-is-strict",
+    ),
+    pytest.param(
+        Connector(AttachmentPoint({"a"}), AttachmentPoint({"b"}), BondType.UNSPECIFIED),
+        Connector(AttachmentPoint({"b"}), AttachmentPoint({"a"}), BondType.UNSPECIFIED),
+        True,
+        id="unspecified-matches-unspecified",
+    ),
+    # tag wildcards
+    pytest.param(
+        Connector(AttachmentPoint({ANY}), AttachmentPoint({"b"})),
+        Connector(AttachmentPoint({"b"}), AttachmentPoint({"q"})),
+        True,
+        id="any-anchor-tag",
+    ),
+    pytest.param(
+        Connector(AttachmentPoint({ANY}), AttachmentPoint({"b"})),
+        Connector(AttachmentPoint({"x"}), AttachmentPoint({"q"})),
+        False,
+        id="any-anchor-tag-still-checks-linker",
+    ),
+    pytest.param(
+        Connector(AttachmentPoint({"a"}), AttachmentPoint({ANY})),
+        Connector(AttachmentPoint({"q"}), AttachmentPoint({"a"})),
+        True,
+        id="any-linker-tag",
+    ),
+    pytest.param(
+        Connector(AttachmentPoint({ANY, "p"}), AttachmentPoint({"b"})),
+        Connector(AttachmentPoint({"b"}), AttachmentPoint({"q"})),
+        True,
+        id="any-among-other-tags",
+    ),
+    pytest.param(
+        Connector(AttachmentPoint({ANY}), AttachmentPoint({"b"})),
+        Connector(AttachmentPoint({"b"}), AttachmentPoint(set())),
+        True,
+        id="any-tag-matches-empty",
+    ),
+    pytest.param(
+        Connector(AttachmentPoint({ANY}), AttachmentPoint({"b"})),
+        Connector(AttachmentPoint({ANY}), AttachmentPoint({"q"})),
+        True,
+        id="wildcards-from-each-side",
+    ),
+    pytest.param(
+        Connector(AttachmentPoint({ANY}), AttachmentPoint({ANY}), BondType.SINGLE),
+        Connector(AttachmentPoint({"x"}), AttachmentPoint({"y"}), BondType.DOUBLE),
+        False,
+        id="any-tags-still-checks-bondtype",
+    ),
+    pytest.param(
+        Connector(AttachmentPoint({ANY}), AttachmentPoint({ANY})),
+        Connector(),
+        True,
+        id="all-tags-wildcard-vs-default",
+    ),
+]
+
+
+@pytest.mark.parametrize("conn1, conn2, expected_bondable", BONDABILITY_CASES)
 def test_connector_bondability(
     conn1: Connector, conn2: Connector, expected_bondable: bool
 ) -> None:
     """Test bondability checks between two Connectors"""
     assert Connector.bondable_with(conn1, conn2) == expected_bondable
+
+
+@pytest.mark.parametrize("conn1, conn2, expected_bondable", BONDABILITY_CASES)
+def test_connector_bondability_commutative(
+    conn1: Connector, conn2: Connector, expected_bondable: bool
+) -> None:
+    """Test that bondability does not depend on the order of comparison"""
+    assert conn1.bondable_with(conn2) == conn2.bondable_with(conn1)
+
+
+@pytest.mark.parametrize("copier", [Connector.copy, deepcopy])
+def test_wildcard_tag_survives_copy(copier: Callable[[Connector], Connector]) -> None:
+    """Test that WildcardTag.ANY keeps its identity, and thus meaning, when copied"""
+    clone = copier(Connector(AttachmentPoint({ANY}), AttachmentPoint({ANY})))
+    assert clone.bondable_with(
+        Connector(AttachmentPoint({"x"}), AttachmentPoint({"y"}))
+    )
 
 
 @pytest.mark.parametrize(
@@ -382,9 +466,9 @@ def test_connector_neighbor_persistence() -> None:
     Test that the former neighbor of a Connector 'forgets'
     the aforementioned Connector when its neighbor is rebound
     """
-    conn_a = Connector()
-    conn_b = Connector()
-    conn_c = Connector()
+    conn_a = Connector(AttachmentPoint({0}), AttachmentPoint({1}))
+    conn_b = Connector(AttachmentPoint({1}), AttachmentPoint({0}))
+    conn_c = Connector(AttachmentPoint({1}), AttachmentPoint({0}))
 
     conn_a.neighbor = conn_b
     conn_a.neighbor = conn_c

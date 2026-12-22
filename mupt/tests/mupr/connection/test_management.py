@@ -10,7 +10,7 @@ import pytest
 
 # NOTE: adjust these import paths to match your package layout
 from mupt.chemistry.core import BondType
-from mupt.mupr.connection.connectors import Connector
+from mupt.mupr.connection.connectors import Connector, AttachmentPoint, WildcardTag
 from mupt.mupr.connection.management import (
     ConnectorManagerFrozen,
     ConnectorManagerMutable,
@@ -25,9 +25,13 @@ def make_connectors(n_free: int = 0, n_pairs: int = 0) -> tuple[list, list]:
     free = [Connector() for _ in range(n_free)]
     bound = []
     for _ in range(n_pairs):
-        a, b = Connector(), Connector()
-        a.neighbor = b  # default (all-zero) positions are trivially antialigned
-        bound += [a, b]
+        conn_a = Connector(AttachmentPoint({0}), AttachmentPoint({1}))
+        conn_b = conn_a.counterpart()
+
+        conn_a.neighbor = (
+            conn_b  # default (all-zero) positions are trivially antialigned
+        )
+        bound += [conn_a, conn_b]
     return free, bound
 
 
@@ -139,17 +143,27 @@ def test_mutable_add_remove(label, expected, via_init, key):
 
 
 def test_mutable_partition_tracks_rebinding():
-    (a, b), _ = make_connectors(2)
-    mgr = ConnectorManagerMutable(a, b)
+    free = Connector()
+    free.anchor.connection_tags.add(WildcardTag.ANY)
+    free.linker.connection_tags.add(WildcardTag.ANY)
+
+    bound = Connector()
+    bound.anchor.connection_tags.add(WildcardTag.ANY)
+    bound.linker.connection_tags.add(WildcardTag.ANY)
+
+    mgr = ConnectorManagerMutable(free, bound)
     assert (
-        mgr.connectors_free == frozenset((a, b)) and mgr.connectors_bound == frozenset()
+        mgr.connectors_free == frozenset((free, bound))
+        and mgr.connectors_bound == frozenset()
     )
 
-    a.neighbor = b
+    free.neighbor = bound
     assert mgr.connectors_free == frozenset() and mgr.connectors_bound == frozenset((
-        a,
-        b,
+        free,
+        bound,
     ))
 
-    del a.neighbor
-    assert mgr.connectors_free == frozenset((a, b)) and mgr.num_connectors_free == 2
+    del free.neighbor
+    assert (
+        mgr.connectors_free == frozenset((free, bound)) and mgr.num_connectors_free == 2
+    )
