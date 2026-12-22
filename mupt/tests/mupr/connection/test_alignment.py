@@ -209,7 +209,7 @@ def test_is_antialigned_tolerance(
 
 
 @pytest.mark.parametrize(
-    "dihedral_rotator", [ConnectorDihedralRotator(facing_tolerance=1e-6)]
+    "dihedral_rotator", [ConnectorDihedralRotator(posing_tolerance=1e-6)]
 )
 class TestDihedralRotation:
     """
@@ -346,9 +346,9 @@ class TestAntialignment:
     each ConnectorAntialignmentStrategy is expected to implement
     """
 
-    def test_facing_one_sided(self, alignment: ConnectorAntialignmentStrategy) -> None:
+    def test_posing_one_sided(self, alignment: ConnectorAntialignmentStrategy) -> None:
         """
-        Test that one-sided facing (i.e WITHOUT bond length matching)
+        Test that one-sided posing (i.e. WITHOUT bond length matching)
         causes the bond_vector of align_connector to point from its anchor
         to the anchor of to_connector (but not necessarily the other way around)
 
@@ -358,7 +358,7 @@ class TestAntialignment:
         conn_a: Connector = randomly_placed_connector(0, 1)
         conn_b: Connector = randomly_placed_connector(1, 0)
 
-        alignment.face_one_sided(conn_b, to_connector=conn_a)
+        alignment.pose_one_sided(conn_b, to_connector=conn_a)
         assert conn_b.is_antiparallel(conn_a)
 
     def test_antialignment_one_sided(
@@ -366,7 +366,7 @@ class TestAntialignment:
     ) -> None:
         """
         Test that one-sided antialignment (i.e. WITH bond matching) causes the bond
-        vector of align_connector to face the anchor of to_connector AND the
+        vector of align_connector to point at the anchor of to_connector AND the
         linker of align_connector to be coincident with the anchor of to_connector
         """
         conn_a: Connector = randomly_placed_connector(0, 1)
@@ -426,7 +426,7 @@ class TestAntialignment:
             raise TypeError
 
         conn_b_initial: Connector = conn_b.copy()
-        transform_actual: RigidTransform = alignment.face_one_sided(
+        transform_actual: RigidTransform = alignment.pose_one_sided(
             align_connector=conn_b,
             to_connector=conn_a,
             defer_transform=True,
