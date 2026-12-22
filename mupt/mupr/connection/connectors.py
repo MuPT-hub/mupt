@@ -42,7 +42,7 @@ from ...geometry.transforms.linear import rejector
 from ...geometry.transforms.rigid.application import RigidlyTransformable
 
 
-# DEV: would love to make frozen, but that would break the RigidlyTansformable mechanism
+# DEV: would love to make frozen but that would break the RigidlyTransformable mechanism
 @dataclass(frozen=False)
 class AttachmentPoint(RigidlyTransformable):
     """
@@ -92,7 +92,7 @@ class AttachmentPoint(RigidlyTransformable):
             value = as_n_vector(value, dimension=3)
         return super().__setattr__(key, value)
 
-    # Implementing RigidTransformable contracts
+    # Implementing RigidlyTransformable contracts
     def _copy_untransformed(self) -> "AttachmentPoint":
         return self.__class__(
             connection_tags=set(att for att in self.connection_tags),
@@ -178,7 +178,7 @@ class Connector(Addressed, RigidlyTransformable):
         """
         if not self.has_bond_vector:
             raise FloatingPointError(
-                "Anchor and linker positions of Connector as nearer than "
+                "Anchor and linker positions of Connector are nearer than "
                 "preset tolerance and cannot be distinguished to determine bond vector"
             )
         return self.linker.position - self.anchor.position
@@ -342,7 +342,7 @@ class Connector(Addressed, RigidlyTransformable):
 
     def rotation_about_anchor(self, rotation: Rotation) -> RigidTransform:
         """
-        Convert a rotation about the origin into a RigidTransform which performss
+        Convert a rotation about the origin into a RigidTransform which performs
         an equivalent rotation about the anchor point of this Connector
         """
         # conjugate by origin-to-anchor shifting transform
@@ -395,7 +395,7 @@ class Connector(Addressed, RigidlyTransformable):
         i.e. whether the anchor of self is within some cutoff distance of the
         linker of other, and vice-versa (with the same tolerance for both)
 
-        This check is commutative, i.e. Ca.is_antialigned(Cb) == Cb.is_antialigned(Cb)
+        This check is commutative, i.e. Ca.is_antialigned(Cb) == Cb.is_antialigned(Ca)
 
         Parameters
         ----------
@@ -406,7 +406,7 @@ class Connector(Addressed, RigidlyTransformable):
         within: float, default 1E-6
             Absolute tolerance for distance between both Connectors' positions
             Can be thought of as the radius of bounding spheres around the
-            positions on each attachment point, resembling a dumbell
+            positions on each attachment point, resembling a dumbbell
 
         Returns
         -------
@@ -443,7 +443,7 @@ class Connector(Addressed, RigidlyTransformable):
             )
         )
 
-    ## Compatiblility comparison
+    ## Compatibility comparison
     def bondable_with(self, other: "Connector") -> bool:
         """
         Whether this Connector is bondable with another Connector instance
@@ -483,7 +483,6 @@ class Connector(Addressed, RigidlyTransformable):
             return False
 
         if self.bondtype != other.bondtype:
-            # TODO: support permissive bond types (see GitHub issue #<N>)
             return False
 
         if not self.anchor.tags_compatible_with(other.linker):
@@ -492,12 +491,12 @@ class Connector(Addressed, RigidlyTransformable):
         if not self.linker.tags_compatible_with(other.anchor):
             return False
 
-        return True  # only if passing all other guard
+        return True  # only if passing all other guards
 
     def resembles(self, other: "Connector") -> bool:
         """
         Whether this Connector has interchangeable component
-        labels (not necessarily positions) with to another Connector
+        labels (not necessarily positions) with another Connector
         """
         return (
             self.anchor.connection_tags == other.anchor.connection_tags
@@ -645,16 +644,6 @@ class Connector(Addressed, RigidlyTransformable):
 
         return f"{self.__class__.__name__}({attr_str})"
 
-    # def __hash__(self) -> int:
-    #     return hash((
-    #         # id(self),
-    #         self.anchor,
-    #         # self.linker,
-    #         # TODO: make linkables frozen in __init__ to avoid post-init mutation?
-    #         frozenset(self.linkables),
-    #         *self.is_position_assigned.keys(),
-    #     ))
-
     # def __eq__(self, other : 'Connector') -> bool:
     #     # return hash(self) == hash(other)
     #     return self.fungible_with(other)
@@ -665,7 +654,7 @@ class Connector(Addressed, RigidlyTransformable):
     ) -> dict[tuple[AttachmentLabel, AttachmentLabel], "Connector"]:
         """
         Expand a Connector into a set of Connectors with identical properties but
-        distinct, singletons linkables, one for each linkable in the original Connector
+        distinct, singleton linkables, one for each linkable in the original Connector
         """
         indiv_conn_map = dict()
         for anchor_label, linker_label in cartesian(
@@ -731,7 +720,13 @@ def select_second(connector1: Connector, connector2: Connector) -> Connector:
 def make_second_resemble_first(
     connector1: Connector, connector2: Connector
 ) -> Connector:
-    """Select the first of a pair of Connectors, but merge their linkables"""
+    """
+    Select a copy of the second of a pair of Connectors, with the connection
+    tags of the first merged into its anchor and linker connection tags
+
+    All other attributes (e.g. positions, bond type, metadata) are those of
+    the second Connector; neither input Connector is modified
+    """
     new_connector = connector2.copy()
     new_connector.anchor.connection_tags.update(connector1.anchor.connection_tags)
     new_connector.linker.connection_tags.update(connector1.linker.connection_tags)
