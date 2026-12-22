@@ -500,6 +500,60 @@ class TestConnectorNeighbor:
         assert previous.neighbor is None
         assert bystander.neighbor is None
 
+    @pytest.mark.parametrize(
+        "with_bystander",
+        [False, True],
+        ids=["replacement-unbound", "replacement-bound"],
+    )
+    @pytest.mark.parametrize(
+        "disrupt",
+        [
+            pytest.param(
+                lambda conn: setattr(conn, "bondtype", BondType.DOUBLE),
+                id="bondtype-conflict",
+            ),
+            pytest.param(
+                lambda conn: setattr(conn.anchor, "connection_tags", {"O"}),
+                id="tags-mismatch",
+            ),
+            pytest.param(
+                lambda conn: setattr(conn.linker, "position", [2.0, 0.0, 0.0]),
+                id="not-antialigned",
+            ),
+        ],
+    )
+    def test_rejected_rebinding_preserves_state(
+        self, disrupt: Callable[[Connector], None], with_bystander: bool
+    ) -> None:
+        """
+        Rebinding to an occupied neighbor which fails validation must raise and
+        leave every Connector involved bound exactly as it was beforehand
+        """
+        previous = Connector(
+            anchor=AttachmentPoint({"C"}, position=[0.0, 0.0, 0.0]),
+            linker=AttachmentPoint({"N"}, position=[1.0, 0.0, 0.0]),
+            bondtype=BondType.SINGLE,
+        )
+        target = previous.counterpart()
+        previous.neighbor = target
+
+        replacement = previous.copy()
+        disrupt(replacement)
+
+        bystander: Optional[Connector] = None
+        if with_bystander:
+            bystander = replacement.counterpart()
+            replacement.neighbor = bystander
+
+        with pytest.raises(IncompatibleConnectorError):
+            replacement.neighbor = target
+
+        assert previous.neighbor is target
+        assert target.neighbor is previous
+        assert replacement.neighbor is bystander
+        if bystander is not None:
+            assert bystander.neighbor is replacement
+
     def test_connector_neighbor_delete_respects_lock(self) -> None:
         """Test that a locked connector cannot have an existing neighbor removed"""
         conn0 = Connector(
