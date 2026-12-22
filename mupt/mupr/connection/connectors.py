@@ -433,7 +433,33 @@ class Connector(Addressed, RigidlyTransformable):
 
     ## Compatiblility comparison
     def bondable_with(self, other: "Connector") -> bool:
-        """Whether this Connector is bondable with another Connector instance"""
+        """
+        Whether this Connector is bondable with another Connector instance
+
+        Bondability can be broken down into 4 coordinate-independent criteria:
+        1. Object type: "other" must be a Connector instance
+        2. Bond type: both Connectors must have the same BondType, unless at
+            least one of them is BondType.UNSPECIFIED, which matches any BondType
+        3. Anchor-to-linker: the connection tags on this Connector's anchor
+            and on other's linker must share at least one tag (or both be empty)
+        4. Linker-to-anchor: the connection tags on this Connector's linker
+            and on other's anchor must share at least one tag (or both be empty)
+
+        Criteria 3 and 4 together make bondability commutative,
+        i.e. Ca.bondable_with(Cb) == Cb.bondable_with(Ca)
+
+        Parameters
+        ----------
+        self: Connector
+            The Connector being checked for bondability
+        other: Connector
+            The candidate Connector to bond with
+
+        Returns
+        -------
+        bondable: bool
+            Whether the pair of Connectors meets all 4 bondability criteria
+        """
         if not isinstance(other, Connector):
             # DEV: raise TypeError instead (or at least log a warning)?
             return False
@@ -443,15 +469,13 @@ class Connector(Addressed, RigidlyTransformable):
             if BondType.UNSPECIFIED not in (self.bondtype, other.bondtype):
                 return False
 
-        if not set.isdisjoint(
-            self.anchor.connection_tags, other.linker.connection_tags
-        ):
-            return False
+        if set.isdisjoint(self.anchor.connection_tags, other.linker.connection_tags):
+            if self.anchor.connection_tags or other.linker.connection_tags:
+                return False
 
-        if not set.isdisjoint(
-            self.linker.connection_tags, other.anchor.connection_tags
-        ):
-            return False
+        if set.isdisjoint(self.linker.connection_tags, other.anchor.connection_tags):
+            if self.linker.connection_tags or other.anchor.connection_tags:
+                return False
 
         return True
 
