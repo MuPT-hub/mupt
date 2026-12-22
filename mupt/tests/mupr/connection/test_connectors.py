@@ -382,133 +382,135 @@ def test_unit_vectors(attr_vector: str, attr_vector_unit: str) -> None:
 
 
 # Neighbor tests
-def test_connector_lock() -> None:
-    """Test that locking a Connector actually locks it"""
-    connector = Connector()
-    connector.lock()
+class TestConnectorLocks:
+    """Bundled tests for mutability permissions on Connectors"""
 
-    assert connector.is_locked
-
-
-def test_connector_unlock() -> None:
-    """Test that unlocking a Connector actually unlocks it"""
-    connector = Connector()
-    connector.lock()
-    connector.unlock()
-
-    assert not connector.is_locked
-
-
-@pytest.mark.parametrize("start_locked", (False, True))
-def test_connector_toggle_lock(start_locked: bool) -> None:
-    """Test that toggling a Connectors lock actually inverts it lock status"""
-    connector = Connector()
-    if start_locked:
+    def test_connector_lock(self) -> None:
+        """Test that locking a Connector actually locks it"""
+        connector = Connector()
         connector.lock()
 
-    lock_status_init = connector.is_locked
-    connector.toggle_lock()
+        assert connector.is_locked
 
-    assert connector.is_locked is not lock_status_init
+    def test_connector_unlock(self) -> None:
+        """Test that unlocking a Connector actually unlocks it"""
+        connector = Connector()
+        connector.lock()
+        connector.unlock()
+
+        assert not connector.is_locked
+
+    @pytest.mark.parametrize("start_locked", (False, True))
+    def test_connector_toggle_lock(self, start_locked: bool) -> None:
+        """Test that toggling a Connectors lock actually inverts it lock status"""
+        connector = Connector()
+        if start_locked:
+            connector.lock()
+
+        lock_status_init = connector.is_locked
+        connector.toggle_lock()
+
+        assert connector.is_locked is not lock_status_init
+
+    def test_connector_lock_blocks_write(self) -> None:
+        """Test that a locked connector cannot be written to"""
+        # DEV: deliberately not a fixture to quarantine attr modification
+        conn0 = Connector(
+            anchor=AttachmentPoint({1, 2}),
+            linker=AttachmentPoint({3, 4}),
+        )
+        conn0.lock()
+
+        conn1 = conn0.counterpart()
+
+        with pytest.raises(ConnectorLockedError):
+            conn0.neighbor = conn1
 
 
-def test_connector_lock_blocks_write() -> None:
-    """Test that a locked connector cannot be written to"""
-    # DEV: deliberately not fixture, though reused; want to quarantine attr modification
-    conn0 = Connector(
-        anchor=AttachmentPoint({1, 2}),
-        linker=AttachmentPoint({3, 4}),
-    )
-    conn0.lock()
+class TestConnectorNeighbor:
+    """
+    Bundled tests for checking the behavior of checking, setting, and deleting
+    Connectors' neighbors in the process of linking to form bonds
+    """
 
-    conn1 = conn0.counterpart()
+    def test_neighbor_assignment(self):
+        """Test unlocked Connectors can be mutually assigned neighbors each other"""
+        conn0 = Connector(
+            anchor=AttachmentPoint({1, 2}),
+            linker=AttachmentPoint({3, 4}),
+        )
+        conn0.unlock()  # double-check both are unlocked
 
-    with pytest.raises(ConnectorLockedError):
+        conn1 = conn0.counterpart()
+        conn1.unlock()  # double-check both are unlocked
+
         conn0.neighbor = conn1
 
+        assert (conn0.neighbor == conn1) and (conn1.neighbor == conn0)
 
-def test_neighbor_assignment():
-    """Test that (unlocked) Connectors can be mutually assigned neighbors each other"""
-    conn0 = Connector(
-        anchor=AttachmentPoint({1, 2}),
-        linker=AttachmentPoint({3, 4}),
-    )
-    conn0.unlock()  # double-check both are unlocked
+    def test_neighbor_assignment_rejects_conflicting_bond_orders(self) -> None:
+        """Antialigned connectors with different bond orders must remain unbound."""
+        single = Connector(
+            anchor=AttachmentPoint({"C"}, position=[0.0, 0.0, 0.0]),
+            linker=AttachmentPoint({"N"}, position=[1.0, 0.0, 0.0]),
+            bondtype=BondType.SINGLE,
+        )
+        double = single.counterpart()
+        double.bondtype = BondType.DOUBLE
+        assert single.is_antialigned(double)
 
-    conn1 = conn0.counterpart()
-    conn1.unlock()  # double-check both are unlocked
+        with pytest.raises(IncompatibleConnectorError):
+            single.neighbor = double
 
-    conn0.neighbor = conn1
+        assert single.neighbor is None
+        assert double.neighbor is None
 
-    assert (conn0.neighbor == conn1) and (conn1.neighbor == conn0)
+    def test_connector_neighbor_persistence(self) -> None:
+        """
+        Test that the former neighbor of a Connector 'forgets'
+        the aforementioned Connector when its neighbor is rebound
+        """
+        conn_a = Connector(AttachmentPoint({0}), AttachmentPoint({1}))
+        conn_b = Connector(AttachmentPoint({1}), AttachmentPoint({0}))
+        conn_c = Connector(AttachmentPoint({1}), AttachmentPoint({0}))
 
+        conn_a.neighbor = conn_b
+        conn_a.neighbor = conn_c
 
-def test_neighbor_assignment_rejects_conflicting_bond_orders() -> None:
-    """Antialigned connectors with different bond orders must remain unbound."""
-    single = Connector(
-        anchor=AttachmentPoint({"C"}, position=[0.0, 0.0, 0.0]),
-        linker=AttachmentPoint({"N"}, position=[1.0, 0.0, 0.0]),
-        bondtype=BondType.SINGLE,
-    )
-    double = single.counterpart()
-    double.bondtype = BondType.DOUBLE
-    assert single.is_antialigned(double)
+        assert conn_b.neighbor is not conn_a
+        assert conn_b.neighbor is None
 
-    with pytest.raises(IncompatibleConnectorError):
-        single.neighbor = double
+    def test_rebinding_to_occupied_neighbor_detaches_previous_partner(self) -> None:
+        """Rebinding must clear the target's previous partner's reference."""
+        previous = Connector(
+            anchor=AttachmentPoint({"C"}, position=[0.0, 0.0, 0.0]),
+            linker=AttachmentPoint({"N"}, position=[1.0, 0.0, 0.0]),
+            bondtype=BondType.SINGLE,
+        )
+        target = previous.counterpart()
+        replacement = previous.copy()
+        previous.neighbor = target
 
-    assert single.neighbor is None
-    assert double.neighbor is None
+        replacement.neighbor = target
 
+        assert previous.neighbor is None
+        assert target.neighbor is replacement
+        assert replacement.neighbor is target
 
-def test_connector_neighbor_persistence() -> None:
-    """
-    Test that the former neighbor of a Connector 'forgets'
-    the aforementioned Connector when its neighbor is rebound
-    """
-    conn_a = Connector(AttachmentPoint({0}), AttachmentPoint({1}))
-    conn_b = Connector(AttachmentPoint({1}), AttachmentPoint({0}))
-    conn_c = Connector(AttachmentPoint({1}), AttachmentPoint({0}))
+    def test_connector_neighbor_delete_respects_lock(self) -> None:
+        """Test that a locked connector cannot have an existing neighbor removed"""
+        conn0 = Connector(
+            anchor=AttachmentPoint({1, 2}),
+            linker=AttachmentPoint({3, 4}),
+        )
+        conn0.unlock()
 
-    conn_a.neighbor = conn_b
-    conn_a.neighbor = conn_c
+        conn1 = conn0.counterpart()
+        conn0.neighbor = conn1
+        conn1.lock()
 
-    assert conn_b.neighbor is not conn_a
-    assert conn_b.neighbor is None
-
-
-def test_rebinding_to_occupied_neighbor_detaches_previous_partner() -> None:
-    """Rebinding must clear the target's previous partner's reference."""
-    previous = Connector(
-        anchor=AttachmentPoint({"C"}, position=[0.0, 0.0, 0.0]),
-        linker=AttachmentPoint({"N"}, position=[1.0, 0.0, 0.0]),
-        bondtype=BondType.SINGLE,
-    )
-    target = previous.counterpart()
-    replacement = previous.copy()
-    previous.neighbor = target
-
-    replacement.neighbor = target
-
-    assert previous.neighbor is None
-    assert target.neighbor is replacement
-    assert replacement.neighbor is target
-
-
-def test_connector_lock_blocks_neighbor_delete() -> None:
-    """Test that a locked connector cannot have an existing neighbor removed"""
-    conn0 = Connector(
-        anchor=AttachmentPoint({1, 2}),
-        linker=AttachmentPoint({3, 4}),
-    )
-    conn0.unlock()
-
-    conn1 = conn0.counterpart()
-    conn0.neighbor = conn1
-    conn1.lock()
-
-    with pytest.raises(ConnectorLockedError):
-        del conn0.neighbor
+        with pytest.raises(ConnectorLockedError):
+            del conn0.neighbor
 
 
 # Holders
@@ -557,34 +559,34 @@ def conn_with_holder_locked() -> Connector:
     return conn
 
 
-## Tests
-@pytest.mark.parametrize("new_holder", [None, mock_holder()])
-def test_holder_set_unlocked(new_holder: Optional[MockHolder]) -> None:
-    """Test holder assignment"""
-    conn = conn_without_holder()
-    conn.holder = new_holder
-    assert conn._holder == new_holder
+class TestConnectorHolder:
+    """Bundled tests for backawrds-reference to the object holding a Connector"""
 
+    @pytest.mark.parametrize("new_holder", [None, mock_holder()])
+    def test_holder_set_unlocked(self, new_holder: Optional[MockHolder]) -> None:
+        """Test holder assignment"""
+        conn = conn_without_holder()
+        conn.holder = new_holder
+        assert conn._holder == new_holder
 
-@pytest.mark.parametrize(
-    "conn", [conn_with_holder_locked(), conn_without_holder_locked()]
-)
-def test_holder_set_locked(conn: Connector) -> None:
-    """Test that locked Connectors block one from editing their holder"""
-    holder = MockHolder(label="local", connector_manager=ConnectorManagerFrozen())
-    with pytest.raises(ConnectorLockedError, match="holder.*locked Connector"):
-        conn.holder = holder
+    @pytest.mark.parametrize(
+        "conn", [conn_with_holder_locked(), conn_without_holder_locked()]
+    )
+    def test_holder_set_locked(self, conn: Connector) -> None:
+        """Test that locked Connectors block one from editing their holder"""
+        holder = MockHolder(label="local", connector_manager=ConnectorManagerFrozen())
+        with pytest.raises(ConnectorLockedError, match="holder.*locked Connector"):
+            conn.holder = holder
 
-
-@pytest.mark.parametrize(
-    "conn,has_holder_expected",
-    [
-        (conn_without_holder(), False),
-        (conn_without_holder_locked(), False),
-        (conn_with_holder(), True),
-        (conn_with_holder_locked(), True),
-    ],
-)
-def test_has_holder(conn: Connector, has_holder_expected: bool) -> None:
-    """Test holder check works"""
-    assert conn.has_holder is has_holder_expected
+    @pytest.mark.parametrize(
+        "conn,has_holder_expected",
+        [
+            (conn_without_holder(), False),
+            (conn_without_holder_locked(), False),
+            (conn_with_holder(), True),
+            (conn_with_holder_locked(), True),
+        ],
+    )
+    def test_has_holder(self, conn: Connector, has_holder_expected: bool) -> None:
+        """Test holder check works"""
+        assert conn.has_holder is has_holder_expected
