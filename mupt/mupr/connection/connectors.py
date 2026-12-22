@@ -30,7 +30,7 @@ from itertools import product as cartesian
 import numpy as np
 from scipy.spatial.transform import Rotation, RigidTransform
 
-from .types import AttachmentLabel, ConnectorLabel
+from .types import AttachmentLabel, ConnectorLabel, WildcardTag
 from .exceptions import ConnectorLockedError, IncompatibleConnectorError
 from ..canonicalize import lex_order_multiset_str
 from ...mutils.referencing import Addressed
@@ -55,6 +55,18 @@ class AttachmentPoint(RigidlyTransformable):
     connection_tags: set[AttachmentLabel] = field(default_factory=set)
     # TB: worth allowing option to have position unassigned (e.g. None)?
     position: np.ndarray = field(default_factory=lambda: np.zeros(3, dtype=float))
+
+    def tags_compatible_with(self, other: "AttachmentPoint") -> bool:
+        """
+        Whether the connection tags of this AttachmentPoint and another
+        share at least one tag, OR either contains WildcardTag.ANY,
+        in which case it matches any set, including the empty set
+        """
+        if (WildcardTag.ANY in self.connection_tags) or (
+            WildcardTag.ANY in other.connection_tags
+        ):
+            return True
+        return not self.connection_tags.isdisjoint(other.connection_tags)
 
     def __eq__(self, other: "AttachmentPoint") -> bool:
         """Compare two AttachmentPoint instances for equivalence"""
@@ -438,12 +450,17 @@ class Connector(Addressed, RigidlyTransformable):
 
         Bondability can be broken down into 4 coordinate-independent criteria:
         1. Object type: "other" must be a Connector instance
-        2. Bond type: both Connectors must have the same BondType, unless at
-            least one of them is BondType.UNSPECIFIED, which matches any BondType
-        3. Anchor-to-linker: the connection tags on this Connector's anchor
-            and on other's linker must share at least one tag (or both be empty)
-        4. Linker-to-anchor: the connection tags on this Connector's linker
-            and on other's anchor must share at least one tag (or both be empty)
+        2. Bond type: both Connectors must have exactly the same
+            BondType (BondType.UNSPECIFIED matches only itself)
+        3. Anchor-to-linker: connection tags on this Connector's anchor
+            and on other's linker must have at least one tag in common,
+            UNLESS either contains WildcardTag.ANY.
+        4. Linker-to-anchor: connection tags on this Connector's linker
+            and on other's anchor must have at least one tag in common,
+            UNLESS either contains WildcardTag.ANY.
+            Converse of criterion 3
+
+        Absent wildcards, tag checks are strict: empty tag sets are never bondable.
 
         Criteria 3 and 4 together make bondability commutative,
         i.e. Ca.bondable_with(Cb) == Cb.bondable_with(Ca)
@@ -464,20 +481,17 @@ class Connector(Addressed, RigidlyTransformable):
             # DEV: raise TypeError instead (or at least log a warning)?
             return False
 
-        if self.bondtype is not other.bondtype:
-            # TB: decide if "UNSPECIFIED compatible with everything" is desired behavior
-            if BondType.UNSPECIFIED not in (self.bondtype, other.bondtype):
-                return False
+        if self.bondtype != other.bondtype:
+            # TODO: support permissive bond types (see GitHub issue #<N>)
+            return False
 
-        if set.isdisjoint(self.anchor.connection_tags, other.linker.connection_tags):
-            if self.anchor.connection_tags or other.linker.connection_tags:
-                return False
+        if not self.anchor.tags_compatible_with(other.linker):
+            return False
 
-        if set.isdisjoint(self.linker.connection_tags, other.anchor.connection_tags):
-            if self.linker.connection_tags or other.anchor.connection_tags:
-                return False
+        if not self.linker.tags_compatible_with(other.anchor):
+            return False
 
-        return True
+        return True  # only if passing all other guard
 
     def resembles(self, other: "Connector") -> bool:
         """
