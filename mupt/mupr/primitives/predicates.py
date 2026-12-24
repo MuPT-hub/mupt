@@ -136,7 +136,13 @@ def is_atomizable(prim: Primitive) -> bool:
 
 
 # SAAMR properties - TODO: update to modern Primitive in interfaces stack
-def has_strict_SAAMR_depth(prim: PrimitiveLegacy) -> bool:
+# GG: FLAG/PATCH PrimitiveLegacy has an is_atom property, Primitive uses the is_atom predicate
+def _is_atom_either(prim: "PrimitiveLegacy | Primitive") -> bool:
+    """Whether a Primitive represents a single atom, for both PrimitiveLegacy and Primitive"""
+    return prim.is_atom if isinstance(prim, PrimitiveLegacy) else is_atom(prim)
+
+
+def has_strict_SAAMR_depth(prim: "PrimitiveLegacy | Primitive") -> bool:  # GG: FLAG/PATCH type hinting
     """Check whether a Primitive hierarchy is a strict depth-3 SAAMR tree.
 
     A strict SAAMR tree has exactly four levels:
@@ -168,4 +174,4 @@ def has_strict_SAAMR_depth(prim: PrimitiveLegacy) -> bool:
     has_SAAMR_roles : Checks that all four SAAMR roles are present (any depth).
     assign_SAAMR_roles : Assigns roles to a strict SAAMR hierarchy.
     """
-    return all(leaf.is_atom and (leaf.depth == 3) for leaf in prim.leaves)
+    return all(_is_atom_either(leaf) and (leaf.depth == 3) for leaf in prim.leaves)  # GG: FLAG/PATCH

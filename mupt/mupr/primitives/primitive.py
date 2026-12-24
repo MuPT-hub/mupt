@@ -56,7 +56,7 @@ from ...mutils.decorators.classmod import precondition_factory
 
 from ...geometry.shapes import Shaped, BoundedTransformableShape
 from ...geometry.transforms.rigid import RigidlyTransformable
-from ...chemistry.core import BOND_ORDER_ATTR
+from ...chemistry.core import BOND_TYPE_ATTR # GG: FLAG/PATCH
 
 from ...trees.digraph import anytree_to_networkx
 from ...trees.subselect import NodePredicate, primoprogenitors
@@ -590,6 +590,7 @@ class Primitive(
         their_connector: Optional[ConnectorAddress | Connector] = None,
         alignment_strategy: Optional[ConnectorAntialignmentStrategy] = None,
         align_to_us: bool = True,
+        check_alignment: bool = True,
     ) -> None:
         """
         Forge a new connection to another Primitive
@@ -607,6 +608,8 @@ class Primitive(
                 self,
                 our_connector=their_connector,
                 their_connector=our_connector,
+                # GG: assuming the alignment strategy should be passed in this case
+                alignment_strategy=alignment_strategy,
             )
 
         our_connector, their_connector = self._deduce_connectors_for_bond(
@@ -627,7 +630,8 @@ class Primitive(
             self.rigidly_transform(our_transform)
             other.rigidly_transform(their_transform)
 
-        our_connector.neighbor = their_connector
+        # GG: pass through check_alignment flag
+        our_connector.bond_to(other=their_connector, check_alignment=check_alignment)
 
     ## Cross-sections
     def cross_section(self, predicate: NodePredicate["Primitive"]) -> Graph:
@@ -644,13 +648,15 @@ class Primitive(
         # DEV: need to make and iterate over static view of nodes to
         # avoid "dictionary changed size during iteration" RuntimeError
         for prim_node in tuple(cross_section.nodes):
+            prim_node: Primitive # GG: FLAG/PATCH type hinting
             seen_neighbors: set[Primitive] = set()
             for (
                 our_connector,
                 their_connector,
                 neighbor,
             ) in prim_node.neighbors_with_connectors(predicate):
-                if visited.get(neighbor, False):
+                # GG: FLAG/PATCH small patch for non-child neighbor bug
+                if visited.get(neighbor, False) or (neighbor not in cross_section.nodes):
                     continue
 
                 # upconvert to multigraph the first time a duplicate edge is encoutered
@@ -660,12 +666,13 @@ class Primitive(
 
                 # should already match if Connectors were allowed to be neighbors,
                 # but it never hurts to double-check
-                assert our_connector.bond_order == their_connector.bond_order
+                assert our_connector.bondtype == their_connector.bondtype # GG: FLAG:PATCH
 
                 cross_section.add_edge(
                     prim_node,
                     neighbor,
-                    **{BOND_ORDER_ATTR: our_connector.bond_order},
+                    # GG: FLAG/PATCH small patch for bondtype export
+                    **{BOND_TYPE_ATTR: our_connector.bondtype},
                 )
                 seen_neighbors.add(neighbor)
 
@@ -757,7 +764,8 @@ class Primitive(
                 copy_connector = orig_conn_to_copy[orig_connector]
 
                 # to avoid double-counting bonds, don't visit original neighbor later
-                copy_connector.neighbor = orig_conn_to_copy.pop(orig_neighbor)
+                # GG: making copy not check connector anti-alignment
+                copy_connector.bond_to(orig_conn_to_copy.pop(orig_neighbor), check_alignment=False)
                 connectors_to_visit.remove(orig_neighbor)
 
         return clone_with_hierarchy

@@ -59,6 +59,14 @@ class PrimitiveRole(Enum):
         return cls(role_str.lower())  # lookup by value
 
 
+# GG: FLAG/PATCH roles are stored as PrimitiveRole members on PrimitiveLegacy,
+# but as their str values on Primitive, so compare roles by value
+def role_value_of(prim: "PrimitiveLegacy | Primitive") -> str:
+    """The str value of a Primitive's role, whether stored as a PrimitiveRole or as its value"""
+    role = prim.role
+    return role.value if isinstance(role, PrimitiveRole) else role
+
+
 # TB: TODO (for anyone) - switch typehint to JUST Primitive, once downstream
 # functionality dependeing on PrimitiveLegacy has been refactored
 def has_SAAMR_roles(prim: "PrimitiveLegacy | Primitive") -> bool:
@@ -84,12 +92,12 @@ def has_SAAMR_roles(prim: "PrimitiveLegacy | Primitive") -> bool:
     assign_SAAMR_roles : Assigns roles to a strict SAAMR hierarchy.
     """
     required = {
-        PrimitiveRole.UNIVERSE,
-        PrimitiveRole.SEGMENT,
-        PrimitiveRole.RESIDUE,
-        PrimitiveRole.PARTICLE,
-    }
-    present = {node.role for node in PreOrderIter(prim)}
+        PrimitiveRole.UNIVERSE.value,
+        PrimitiveRole.SEGMENT.value,
+        PrimitiveRole.RESIDUE.value,
+        PrimitiveRole.PARTICLE.value,
+    }  # GG: FLAG/PATCH compared by value, see role_value_of
+    present = {role_value_of(node) for node in PreOrderIter(prim)}
     return required.issubset(present)
 
 

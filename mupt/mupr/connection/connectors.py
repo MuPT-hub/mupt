@@ -506,24 +506,54 @@ class Connector(Addressed, RigidlyTransformable):
         """
         return self._neighbor
 
-    @neighbor.setter
-    def neighbor(self, other: "Connector") -> None:
+    # GG: a way to bond ocnnectors without anti-alignment check
+    # is useful for polymer API and topology, because:
+    # (1) units need internal geometry for isomer modeling
+    #   but still need to be bonded in the primitive representation;
+    #   however, "chain-level" geometry is not the responsibility of
+    #   the topology generators
+    # (2) while alignment of the units is simple for single-bond polymers
+    #   it is much more complicated for multi-bond (e.g. ladder) polymers
+    #   and should therefore not be required for topology generation 
+    # (3) giving "intermediate" coordinates to the polymer chains just to 
+    #   satisfy the antialignment check is largely useless since they 
+    #   will be overridden by more rigorious coordinate generators downstream
+    # (4) the initial connectors store the "expected" geometry of the bonds
+    #   which can be leverages in rigorious coordinates generators, and moving
+    #   linker positions to fulfill anti-alignment is  
+
+    # GG: I see three options for fixes:
+    # (A) make the anti-alignment check optional (whats done here)
+    # (B) add an attribute to store "expected" geometry, as I believe the
+    #   user should not have to pass in more than bond length to downstream
+    #   coordinate generators  
+    # (C) allow passing an alignment strategy that does not check antialignment,
+    #   which is the TB suggestion below (probably the long term fix)
+    def bond_to(self, other: "Connector", check_alignment: bool = True) -> None:
+        """
+        Bond this Connector to another, optionally without requiring anti-alignment
+
+        With check_alignment=False, the bonded pair can have non-aligned linkers
+        and nonsensical geometry representing a "bond before placement not yet placed" 
+        """
         self._precondition_mutable_neighbor()
         other._precondition_mutable_neighbor()
 
         # N.B.: if ALL positions are unset, will evaluate as antialigned
         # TB: may relax this / allow passing alignment strategy
-        if not self.is_antialigned(other):
+        # GG: made anti-alignment check optional
+        if check_alignment and not self.is_antialigned(other):
             raise IncompatibleConnectorError(
                 "Candidate for neighbor Connector is not anti-aligned within tolerance"
             )
 
+        # GG: FLAG/PATCH bond type check
         if (
             BondType.UNSPECIFIED not in (self.bondtype, other.bondtype)
-            and self.bond_order != other.bond_order
+            and self.bondtype != other.bondtype
         ):
             raise IncompatibleConnectorError(
-                "Neighbor Connectors must have matching bond orders when specified"
+                "Neighbor Connectors must have matching bond types when specified"
             )
 
         # Check the target's previous partner before detaching either pair.
@@ -533,6 +563,12 @@ class Connector(Addressed, RigidlyTransformable):
         del other.neighbor
         self._neighbor = other
         other._neighbor = self
+        
+    @neighbor.setter
+    def neighbor(self, other: "Connector") -> None:
+        # GG: setter calls bond_to with anti-alignment check
+        # perserving default behavior
+        self.bond_to(other, check_alignment=True)  
 
     @neighbor.deleter
     def neighbor(self) -> None:
