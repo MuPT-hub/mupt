@@ -42,7 +42,7 @@ def random_orthogonal_vector(
     """Return a random vector orthogonal to the input vector"""
     (ndim,) = vector.shape
     if np.allclose(vector, 0.0):
-        raise ValueError("No vector can be orthogonal to the zero vector")
+        raise ValueError("All vectors are orthogonal to the zero vector")
 
     random_direction = np.copy(vector)
     while not are_linearly_independent(
@@ -55,9 +55,8 @@ def random_orthogonal_vector(
     tangent = rejector(vector) @ random_direction
     if normalized:
         normalize(tangent)
-    assert np.isclose(np.dot(tangent, vector), 0.0), (
-        "Calculation error; tangent vector not orthogonal to input vector"
-    )
+    if not np.isclose(np.dot(tangent, vector), 0.0):
+        raise ValueError("Tangent vector not orthogonal to input vector")
 
     return tangent
 
