@@ -202,8 +202,8 @@ def primitive_from_rdkit_chain(
 
         if (mapnum := atom_primitive.metadata.get("molAtomMapNumber")) in {1, 2}:
             chain_direction = TraversalDirection(mapnum)
-            ext_conn.anchor.attachables.add(chain_direction)
-            ext_conn.linker.attachables.add(
+            ext_conn.anchor.connection_tags.add(chain_direction)
+            ext_conn.linker.connection_tags.add(
                 TraversalDirection.complement(chain_direction)
             )
 

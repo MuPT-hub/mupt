@@ -13,13 +13,15 @@ from typing import (
     Any,
     Callable,
     ClassVar,
-    Generator,
     Hashable,
     Iterable,
     Optional,
     TypeAlias,
-    Union,
+    TYPE_CHECKING,
 )
+
+if TYPE_CHECKING:
+    from .management import HoldsConnectors
 
 from dataclasses import dataclass, field
 from copy import deepcopy
@@ -28,9 +30,11 @@ from itertools import product as cartesian
 import numpy as np
 from scipy.spatial.transform import Rotation, RigidTransform
 
-from .types import AttachmentLabel, ConnectorLabel
+from .types import AttachmentLabel, ConnectorLabel, WildcardTag
+from .exceptions import ConnectorLockedError, IncompatibleConnectorError
 from ..canonicalize import lex_order_multiset_str
-from ...chemistry.core import BondType
+from ...mutils.referencing import Addressed
+from ...chemistry.core import BondType, BOND_ORDER
 from ...geometry.arraytypes import Vector3, Array3x3, as_n_vector
 from ...geometry.measure import compare_optional_positions, normalized
 from ...geometry.coordinates.basis import is_orthonormal
@@ -38,23 +42,31 @@ from ...geometry.transforms.linear import rejector
 from ...geometry.transforms.rigid.application import RigidlyTransformable
 
 
-# DEV: would love to make frozen, but that would break the RigidlyTansformable mechanism
-# Also would prevent reassignment of attachment label, which is important in some cases
+# DEV: would love to make frozen but that would break the RigidlyTransformable mechanism
 @dataclass(frozen=False)
 class AttachmentPoint(RigidlyTransformable):
     """
-    A point with an associated attachment, which must come from
-    a predefined set (attachables) of allowable designations.
-
-    Forms half of a Connector; represents a spatial attachment
-    to some other body, identified by its attachment.
+    Point with an associated position and set of acceptable marker designations
+    Forms half of a Connector and represents a spatial attachment point to another body
     """
 
     _COMPARISON_EPS: ClassVar[float] = 1e-8
 
-    attachables: set[AttachmentLabel] = field(default_factory=set)
-    attachment: Optional[AttachmentLabel] = field(default=None)
+    connection_tags: set[AttachmentLabel] = field(default_factory=set)
+    # TB: worth allowing option to have position unassigned (e.g. None)?
     position: np.ndarray = field(default_factory=lambda: np.zeros(3, dtype=float))
+
+    def tags_compatible_with(self, other: "AttachmentPoint") -> bool:
+        """
+        Whether the connection tags of this AttachmentPoint and another
+        share at least one tag, OR either contains WildcardTag.ANY,
+        in which case it matches any set, including the empty set
+        """
+        if (WildcardTag.ANY in self.connection_tags) or (
+            WildcardTag.ANY in other.connection_tags
+        ):
+            return True
+        return not self.connection_tags.isdisjoint(other.connection_tags)
 
     def __eq__(self, other: "AttachmentPoint") -> bool:
         """Compare two AttachmentPoint instances for equivalence"""
@@ -63,41 +75,27 @@ class AttachmentPoint(RigidlyTransformable):
                 f"Cannot compare {type(self).__name__} to {type(other).__name__}"
             )
 
-        # TB: remove attachment comparison once .attachment is deprecated downstack
         return (
-            (self.attachables == other.attachables)
-            and (self.attachment == other.attachment)
-            and compare_optional_positions(
-                self.position,
-                other.position,
-                radius=self._COMPARISON_EPS,
-            )
+            self.connection_tags == other.connection_tags
+        ) and compare_optional_positions(
+            self.position,
+            other.position,
+            radius=self._COMPARISON_EPS,
         )
 
     def __setattr__(self, key, value):
         """
-        Protects access to .attachment and .position attrs, namely:
-        * Forces .attachment to be a member of .attachables
-        * Ensures self.position is a proper 3-vector
-
-        Assigns attr with no restrictions on any other key
+        Ensures self.position is always a proper 3-vector
+        Assigns attribute with any other key without restriction
         """
-        if key == "attachment":
-            if (value is not None) and (value not in self.attachables):
-                raise ValueError(
-                    f"Attachment '{value!s}' not designated as "
-                    f"one of attachable labels {self.attachables}"
-                )
-
         if key == "position":
             value = as_n_vector(value, dimension=3)
         return super().__setattr__(key, value)
 
-    # Implementing RigidTransformable contracts
+    # Implementing RigidlyTransformable contracts
     def _copy_untransformed(self) -> "AttachmentPoint":
         return self.__class__(
-            attachables=set(att for att in self.attachables),
-            attachment=self.attachment,
+            connection_tags=set(att for att in self.connection_tags),
             position=np.array(self.position, copy=True),
         )
 
@@ -106,7 +104,7 @@ class AttachmentPoint(RigidlyTransformable):
 
 
 # Connector class proper
-class Connector(RigidlyTransformable):
+class Connector(Addressed, RigidlyTransformable):
     """
     Abstraction of the notion of a chemical bond between a known
     body (anchor) and an indeterminate neighbor body (linker)
@@ -137,8 +135,21 @@ class Connector(RigidlyTransformable):
         )
         self.metadata: dict[Hashable, Any] = metadata or dict()
 
+        ## Protected attributes
+        self._locked: bool = False
+        self._neighbor: Optional[Connector] = None
+        self._holder: Optional["HoldsConnectors"] = None
         # DEV: no call to setter; must assign via protected tangent_vector property
         self._tangent_position = None
+
+    @property
+    def bond_order(self) -> float:
+        """
+        A numerical bond order corresponding to the
+        type of bond associated to this Connector
+        E.g. UNASSIGNED = 0.0, AROMATIC = 1.5, DOUBLE = 2.0, etc.
+        """
+        return BOND_ORDER.get(self.bondtype, 0.0)
 
     # Geometric properties
     # DEV: implemented vector properties (e.g. bond/tangent/normal) by tracking
@@ -167,7 +178,7 @@ class Connector(RigidlyTransformable):
         """
         if not self.has_bond_vector:
             raise FloatingPointError(
-                "Anchor and linker positions of Connector as nearer than "
+                "Anchor and linker positions of Connector are nearer than "
                 "preset tolerance and cannot be distinguished to determine bond vector"
             )
         return self.linker.position - self.anchor.position
@@ -331,7 +342,7 @@ class Connector(RigidlyTransformable):
 
     def rotation_about_anchor(self, rotation: Rotation) -> RigidTransform:
         """
-        Convert a rotation about the origin into a RigidTransform which performss
+        Convert a rotation about the origin into a RigidTransform which performs
         an equivalent rotation about the anchor point of this Connector
         """
         # conjugate by origin-to-anchor shifting transform
@@ -341,6 +352,38 @@ class Connector(RigidlyTransformable):
             * RigidTransform.from_rotation(rotation)
             * RigidTransform.from_translation(-self.anchor.position)
         )
+
+    # Holder: higher-level object which "holds" this Connector (e.g. for reverse-lookup)
+    @property
+    def has_holder(self) -> bool:
+        """Check if holder has been assigned"""
+        return self._holder is not None
+
+    @property
+    def holder(self) -> Optional["HoldsConnectors"]:
+        """
+        Some governing object which 'holds' this
+        Connector as part of a larger structure
+
+        Used for reverse-lookup
+        """
+        return self._holder
+
+    @holder.setter
+    def holder(self, new_holder: "HoldsConnectors") -> None:
+        if self._locked:
+            raise ConnectorLockedError(
+                f"Cannot assign new holder to locked Connector {self}"
+            )
+        self._holder = new_holder
+
+    @holder.deleter
+    def holder(self) -> None:
+        if self._locked and self.has_holder:
+            raise ConnectorLockedError(
+                f"Cannot remove holder of locked Connector {self}"
+            )
+        self._holder = None
 
     # Comparison methods
     ## Geometric comparison
@@ -352,7 +395,7 @@ class Connector(RigidlyTransformable):
         i.e. whether the anchor of self is within some cutoff distance of the
         linker of other, and vice-versa (with the same tolerance for both)
 
-        This check is commutative, i.e. Ca.is_antialigned(Cb) == Cb.is_antialigned(Cb)
+        This check is commutative, i.e. Ca.is_antialigned(Cb) == Cb.is_antialigned(Ca)
 
         Parameters
         ----------
@@ -363,7 +406,7 @@ class Connector(RigidlyTransformable):
         within: float, default 1E-6
             Absolute tolerance for distance between both Connectors' positions
             Can be thought of as the radius of bounding spheres around the
-            positions on each attachment point, resembling a dumbell
+            positions on each attachment point, resembling a dumbbell
 
         Returns
         -------
@@ -400,56 +443,64 @@ class Connector(RigidlyTransformable):
             )
         )
 
-    ## Compatiblility comparison
+    ## Compatibility comparison
     def bondable_with(self, other: "Connector") -> bool:
-        """Whether this Connector is bondable with another Connector instance"""
+        """
+        Whether this Connector is bondable with another Connector instance
+
+        Bondability can be broken down into 4 coordinate-independent criteria:
+
+        1. Object type: "other" must be a Connector instance
+        2. Bond type: both Connectors must have exactly the same
+           BondType (BondType.UNSPECIFIED matches only itself)
+        3. Anchor-to-linker: connection tags on this Connector's anchor
+           and on other's linker must have at least one tag in common,
+           UNLESS either contains WildcardTag.ANY.
+        4. Linker-to-anchor: connection tags on this Connector's linker
+           and on other's anchor must have at least one tag in common,
+           UNLESS either contains WildcardTag.ANY.
+           Converse of criterion 3
+
+        Absent wildcards, tag checks are strict: empty tag sets are never bondable.
+
+        Criteria 3 and 4 together make bondability commutative,
+        i.e. Ca.bondable_with(Cb) == Cb.bondable_with(Ca)
+
+        Parameters
+        ----------
+        self: Connector
+            The Connector being checked for bondability
+        other: Connector
+            The candidate Connector to bond with
+
+        Returns
+        -------
+        bondable: bool
+            Whether the pair of Connectors meets all 4 bondability criteria
+        """
         if not isinstance(other, Connector):
-            # DEVNOTE: raise TypeError instead (or at least log a warning)?
+            # DEV: raise TypeError instead (or at least log a warning)?
             return False
 
-        # DEV: opting for loosest possible comparison where at least on of the
-        # attachable elements overlaps between opposing pairs of attachment points
-        # opted not to check the (perhaps more obvious) "self.anchor.attachment in
-        # other.linker.attachables", etc.  because the attachment labels may be
-        # unassigned between resolution shift operations in the representation hierarchy
-        return (
-            (not set.isdisjoint(self.anchor.attachables, other.linker.attachables))
-            and (not set.isdisjoint(self.linker.attachables, other.anchor.attachables))
-            and (self.bondtype == other.bondtype)
-            # TODO: also compare positions, if set?
-        )
+        if self.bondtype != other.bondtype:
+            return False
 
-    def bondable_with_iter(
-        self, *others: Iterable[Union["Connector", Iterable["Connector"]]]
-    ) -> Generator[bool, None, None]:
-        """
-        Whether this Connector can be connected to each of a
-        sequence of other Connectors, in the order passed
-        """
-        for other in others:
-            if isinstance(other, Connector):
-                yield self.bondable_with(other)
-            elif isinstance(other, Iterable):
-                # DEVNOTE: deliberately NOT using "yield from" to preserve parity
-                # with input (output element corresponding to iterable is now just
-                # a Generator instance, rather than a bool)
-                yield self.bondable_with_iter(*other)
-            else:
-                raise TypeError(
-                    f"Connector can only be bonded to other Connectors or "
-                    f"collection of Connectors, not with object of type {type(other)}"
-                )
+        if not self.anchor.tags_compatible_with(other.linker):
+            return False
+
+        if not self.linker.tags_compatible_with(other.anchor):
+            return False
+
+        return True  # only if passing all other guards
 
     def resembles(self, other: "Connector") -> bool:
         """
         Whether this Connector has interchangeable component
-        labels (not necessarily positions) with to another Connector
+        labels (not necessarily positions) with another Connector
         """
         return (
-            # and self.anchor.attachment == other.anchor.attachment
-            self.anchor.attachables == other.anchor.attachables
-            # and self.linker.attachment == other.linker.attachment
-            and self.linker.attachables == other.linker.attachables
+            self.anchor.connection_tags == other.anchor.connection_tags
+            and self.linker.connection_tags == other.linker.connection_tags
             and self.bondtype == other.bondtype
         )
 
@@ -459,6 +510,103 @@ class Connector(RigidlyTransformable):
         without any change to programs which involve it
         """
         return self.coincides_with(other) and self.resembles(other)
+
+    # Interactions with neighboring Connectors
+    ## Permissions for editing neighbor
+    @property
+    def is_locked(self) -> bool:
+        """Whether editing of neighbors is allowed"""
+        return self._locked
+
+    def _lock(self) -> None:
+        self._locked = True
+
+    def lock(self) -> None:
+        """Block editing of neighbors"""
+        self._lock()
+        if self.has_neighbor:
+            self.neighbor._lock()  # ensure paired connectors remain synchronized
+
+    def _unlock(self) -> None:
+        self._locked = False
+
+    def unlock(self) -> None:
+        """Allow editing of neighbors"""
+        self._unlock()
+        if self.has_neighbor:
+            self.neighbor._unlock()  # ensure paired connectors remain synchronized
+
+    def toggle_lock(self) -> None:
+        """Invert current neighbor lock status"""
+        if self.is_locked:
+            self.unlock()
+        else:
+            self.lock()
+
+    def _precondition_mutable_neighbor(self, msg_postfix: str = "") -> None:
+        """
+        Boilerplate for checking if permission is
+        given to modify neighbor of this Connector
+        """
+        msg: str = f"{self!r} is locked and cannot be modified."
+        if msg_postfix:
+            msg += " " + msg_postfix
+
+        if self.is_locked:
+            raise ConnectorLockedError(msg)
+
+    ## Neighbor config
+    @property
+    def has_neighbor(self) -> bool:
+        """Whether this Connector has been paired with another Connector"""
+        return self._neighbor is not None
+
+    @property
+    def neighbor(self) -> Optional["Connector"]:
+        """
+        The Connector assigned to be this Connector's neighbor, if assigned
+        If unassigned, returns None
+        """
+        return self._neighbor
+
+    @neighbor.setter
+    def neighbor(self, other: "Connector") -> None:
+        self._precondition_mutable_neighbor()
+        other._precondition_mutable_neighbor()
+
+        if not self.bondable_with(other):
+            raise IncompatibleConnectorError(
+                "Candidate for neighbor Connector has "
+                "incompatible bond type or connection tags"
+            )
+
+        # N.B.: if ALL positions are unset, will evaluate as antialigned
+        # TB: may relax this / allow passing alignment strategy
+        if not self.is_antialigned(other):
+            raise IncompatibleConnectorError(
+                "Candidate for neighbor Connector is not anti-aligned within tolerance"
+            )
+
+        # Check the target's previous partner before detaching either pair.
+        if (previous_neighbor := other.neighbor) is not None:
+            previous_neighbor._precondition_mutable_neighbor()
+
+        del self.neighbor
+        del other.neighbor
+
+        self._neighbor = other
+        other._neighbor = self
+
+    @neighbor.deleter
+    def neighbor(self) -> None:
+        if not self.has_neighbor:
+            return
+
+        self._precondition_mutable_neighbor()
+        self.neighbor._precondition_mutable_neighbor()
+
+        self.neighbor._neighbor = None
+        self._neighbor = None  # done second since ref is needed to find other Connector
 
     # Labelling and representation methods
     @property
@@ -496,16 +644,6 @@ class Connector(RigidlyTransformable):
 
         return f"{self.__class__.__name__}({attr_str})"
 
-    # def __hash__(self) -> int:
-    #     return hash((
-    #         # id(self),
-    #         self.anchor,
-    #         # self.linker,
-    #         # TODO: make linkables frozen in __init__ to avoid post-init mutation?
-    #         frozenset(self.linkables),
-    #         *self.is_position_assigned.keys(),
-    #     ))
-
     # def __eq__(self, other : 'Connector') -> bool:
     #     # return hash(self) == hash(other)
     #     return self.fungible_with(other)
@@ -516,18 +654,15 @@ class Connector(RigidlyTransformable):
     ) -> dict[tuple[AttachmentLabel, AttachmentLabel], "Connector"]:
         """
         Expand a Connector into a set of Connectors with identical properties but
-        distinct, singletons linkables, one for each linkable in the original Connector
+        distinct, singleton linkables, one for each linkable in the original Connector
         """
         indiv_conn_map = dict()
         for anchor_label, linker_label in cartesian(
-            self.anchor.attachables, self.linker.attachables
+            self.anchor.connection_tags, self.linker.connection_tags
         ):
             conn_clone = self.copy()
-            conn_clone.anchor.attachment = anchor_label
-            conn_clone.anchor.attachables = {anchor_label}
-
-            conn_clone.linker.attachment = linker_label
-            conn_clone.linker.attachables = {linker_label}
+            conn_clone.anchor.connection_tags = {anchor_label}
+            conn_clone.linker.connection_tags = {linker_label}
 
             indiv_conn_map[(anchor_label, linker_label)] = conn_clone
         return indiv_conn_map
@@ -538,7 +673,7 @@ class Connector(RigidlyTransformable):
         Connector but has its linker and anchor sites swapped
 
         By construction, the counterpart will always be bondable with
-        this Connector (and vice versa), assuming the attachables set
+        this Connector (and vice versa), assuming the connection_tags set
         of the anchor and linker point are both non-empty
         """
         counterpart = self.copy()
@@ -585,9 +720,15 @@ def select_second(connector1: Connector, connector2: Connector) -> Connector:
 def make_second_resemble_first(
     connector1: Connector, connector2: Connector
 ) -> Connector:
-    """Select the first of a pair of Connectors, but merge their linkables"""
+    """
+    Select a copy of the second of a pair of Connectors, with the connection
+    tags of the first merged into its anchor and linker connection tags
+
+    All other attributes (e.g. positions, bond type, metadata) are those of
+    the second Connector; neither input Connector is modified
+    """
     new_connector = connector2.copy()
-    new_connector.anchor.attachables.update(connector1.anchor.attachables)
-    new_connector.linker.attachables.update(connector1.linker.attachables)
+    new_connector.anchor.connection_tags.update(connector1.anchor.connection_tags)
+    new_connector.linker.connection_tags.update(connector1.linker.connection_tags)
 
     return new_connector

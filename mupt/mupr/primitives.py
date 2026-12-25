@@ -32,13 +32,17 @@ from networkx.classes import Graph, DiGraph
 from scipy.spatial.transform import RigidTransform
 from matplotlib.axes import Axes
 
-from .connection import (
+from .connection.connectors import (
     Connector,
-    ConnectorLabel,
-    ConnectorHandle,
     ConnectorSelector,
     canonical_form_connectors,
     make_second_resemble_first,
+)
+from .connection.types import (
+    ConnectorLabel,
+    ConnectorHandle,
+)
+from .connection.exceptions import (
     IncompatibleConnectorError,
     MissingConnectorError,
     UnboundConnectorError,
@@ -99,7 +103,7 @@ class Primitive(NodeMixin, RigidlyTransformable):
     it's still perfectly valid to define numbers of atoms present
     E.g. a coarse-grained sticker-and-spacer model
 
-    As another example, a 0-functionality primitive is also
+    As another example, a 0-functional primitive is also
     totally legal (ex. as a complete small molecule in an admixture).
     However, that comes with the obvious caveat that,
     in a network, it cannot be incorporated into a larger component
